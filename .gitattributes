@@ -1,0 +1,30 @@
+# 换行符策略：仓库内存 LF，工作区按平台自动转换
+# （Windows 检出 CRLF，Linux/macOS 检出 LF）。
+#
+# 没有这一条时，Windows 的工作区（CRLF）与仓库（LF）之间会把每个文件
+# 都报成"改过"——35 个文件 16000 行全是噪音，真实改动看不见。
+* text=auto
+
+# 文本文件显式标注，避免自动识别出意外
+*.cs        text
+*.xaml      text
+*.csproj    text
+*.slnx      text
+*.props     text
+*.targets   text
+*.manifest  text
+*.json      text
+*.md        text
+*.ps1       text
+*.sh        text eol=lf
+*.desktop   text eol=lf
+*.gitignore text
+.gitattributes text
+
+# 二进制，禁掉任何转换
+*.png  binary
+*.jpg  binary
+*.ico  binary
+*.exe  binary
+*.dll  binary
+*.zip  binary
