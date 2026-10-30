@@ -27,7 +27,12 @@ internal static partial class NativeMethods
         PresentationMode = 4,
         AcceptsNotifications = 5,
         QuietTime = 6,
-        AppFullScreen = 7,
+
+        /// <summary>
+        /// QUNS_APP：前台是沉浸式（CoreWindow）窗口，**不代表全屏**。
+        /// 开始菜单、搜索、通知中心打开时都会报这个值（实测）。
+        /// </summary>
+        ImmersiveApp = 7,
     }
 
     [LibraryImport("user32.dll", EntryPoint = "GetWindowLongPtrW", SetLastError = true)]

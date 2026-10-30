@@ -33,13 +33,15 @@ internal static class WindowInterop
             NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOACTIVATE);
     }
 
-    /// <summary>前台是否为全屏游戏 / 投影模式，此时岛体应当隐藏。</summary>
+    /// <summary>
+    /// 前台是否为全屏游戏 / 投影模式，此时岛体应当隐藏。
+    /// 刻意不认 ImmersiveApp：开始菜单打开时也是这个值，认了岛就会跟着消失。
+    /// </summary>
     internal static bool ShouldYieldToFullscreen()
     {
         if (NativeMethods.SHQueryUserNotificationState(out var state) != 0) return false;
 
         return state is NativeMethods.UserNotificationState.RunningD3dFullScreen
-            or NativeMethods.UserNotificationState.PresentationMode
-            or NativeMethods.UserNotificationState.AppFullScreen;
+            or NativeMethods.UserNotificationState.PresentationMode;
     }
 }
