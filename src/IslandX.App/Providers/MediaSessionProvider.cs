@@ -248,9 +248,71 @@ public sealed class MediaSessionProvider : IIslandProvider
         try { if (_session is not null) await _session.TryTogglePlayPauseAsync(); } catch { }
     }
 
+    /// <summary>Seek 成功后等待 GSMTC 回报新位置的宽限窗口（毫秒），避免旧 timeline 把进度条拉回原点。</summary>
+    private const long OptimisticSeekHoldMs = 2500;
+
+    private sealed record SeekAnchor(
+        GlobalSystemMediaTransportControlsSession Session,
+        TimeSpan Target,
+        TimeSpan Duration,
+        TimeSpan BaseRaw,
+        DateTimeOffset BaseUpdatedAt,
+        long CreatedTickMs);
+
+    private volatile SeekAnchor? _seekAnchor;
+
     public async Task SkipNextAsync()
     {
         try { if (_session is not null) await _session.TrySkipNextAsync(); } catch { }
+    }
+
+    /// <summary>
+    /// 将当前媒体跳转到指定比例位置（自动钳位到 <c>[0, 1]</c> 并映射到 <c>[0, Duration]</c>）。
+    /// 成功时写入短暂乐观锚点并立刻重发快照，避免播放器下一帧刷新前进度条回弹。
+    /// </summary>
+    public async Task<bool> SeekToFractionAsync(double fraction)
+    {
+        if (_disposed || double.IsNaN(fraction) || double.IsInfinity(fraction)) return false;
+
+        var session = _session;
+        if (session is null) return false;
+
+        try
+        {
+            var playback = session.GetPlaybackInfo();
+            var status = playback?.PlaybackStatus;
+            if (status is null
+                or GlobalSystemMediaTransportControlsSessionPlaybackStatus.Closed
+                or GlobalSystemMediaTransportControlsSessionPlaybackStatus.Stopped)
+            {
+                return false;
+            }
+
+            if (playback?.Controls?.IsPlaybackPositionEnabled != true) return false;
+
+            var timeline = session.GetTimelineProperties();
+            var duration = timeline is null ? TimeSpan.Zero : timeline.EndTime - timeline.StartTime;
+            if (duration <= TimeSpan.Zero) return false;
+
+            var target = ComputeSeekPosition(fraction, duration);
+            var baseRaw = ClampPosition(timeline!.Position - timeline.StartTime, duration);
+            var baseUpdatedAt = timeline.LastUpdatedTime;
+
+            var ok = await session.TryChangePlaybackPositionAsync((timeline.StartTime + target).Ticks);
+            if (!ok || _disposed || !ReferenceEquals(_session, session)) return false;
+
+            _seekAnchor = new SeekAnchor(session, target, duration, baseRaw, baseUpdatedAt, Environment.TickCount64);
+            _timerElapsed = target;
+            if (_timerWasPlaying) _timerResumedAt = DateTimeOffset.Now;
+
+            PublishFromCache();
+            return true;
+        }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Debug.WriteLine($"[media] Seek 失败: {ex.Message}");
+            return false;
+        }
     }
 
     // 两个事件都走同一条复选路径：会话集合变了、或系统认为的"当前"变了，
@@ -402,6 +464,7 @@ public sealed class MediaSessionProvider : IIslandProvider
 
     private void DetachSession()
     {
+        _seekAnchor = null;
         if (_session is null) return;
 
         _session.MediaPropertiesChanged -= OnMediaPropertiesChanged;
@@ -460,6 +523,7 @@ public sealed class MediaSessionProvider : IIslandProvider
             // 换歌就把上一首的歌词丢掉，否则新歌会顶着旧词唱；计时器也从零重开
             if (trackChanged)
             {
+                _seekAnchor = null;
                 _lyricLines = null;
                 _timerElapsed = TimeSpan.Zero;
                 _timerResumedAt = null;
@@ -682,7 +746,9 @@ public sealed class MediaSessionProvider : IIslandProvider
             var isPlaying = status == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing;
             AdvanceTimer(isPlaying);
 
-            var (lyric, lyricSub) = CurrentLyric(session);
+            var progress = ComputeProgress(session, isPlaying);
+            var canSeek = progress is not null && (playback?.Controls?.IsPlaybackPositionEnabled ?? false);
+            var (lyric, lyricSub) = CurrentLyric(session, isPlaying);
 
             ActivityChanged?.Invoke(new IslandActivity
             {
@@ -693,7 +759,8 @@ public sealed class MediaSessionProvider : IIslandProvider
                 Glyph = isPlaying ? "" : "",
                 Title = _cachedTitle,
                 Subtitle = string.IsNullOrEmpty(_cachedArtist) ? null : _cachedArtist,
-                Progress = ComputeProgress(session, isPlaying),
+                Progress = progress,
+                CanSeek = canSeek,
                 Lyric = lyric,
                 LyricSub = lyricSub,
                 Artwork = _cachedArtwork,
@@ -715,7 +782,7 @@ public sealed class MediaSessionProvider : IIslandProvider
     /// 这时返回 null 而不是从第一句开始猜 —— 一句对不上的歌词比没有歌词更碍眼。
     /// 网易云需要装 InfLink 插件才有 timeline（见 README）。
     /// </summary>
-    private (string? Main, string? Sub) CurrentLyric(GlobalSystemMediaTransportControlsSession session)
+    private (string? Main, string? Sub) CurrentLyric(GlobalSystemMediaTransportControlsSession session, bool isPlaying)
     {
         if (_lyrics is null)
         {
@@ -756,7 +823,7 @@ public sealed class MediaSessionProvider : IIslandProvider
         // 真实 timeline 优先；没有就用自己数的秒兜底。
         // 加上前瞻：整句的切换因此比真实时间戳早 LyricLeadMs，
         // 退场动画得以提前起步，新句显形时才对准时间戳。
-        var reported = ComputePosition(session);
+        var reported = ComputePosition(session, isPlaying);
         var position = (reported ?? _timerElapsed) + TimeSpan.FromMilliseconds(LyricLeadMs);
         var source = reported is null ? "timer" : "smtc";
 
@@ -803,39 +870,57 @@ public sealed class MediaSessionProvider : IIslandProvider
         _timerWasPlaying = isPlaying;
     }
 
-    /// <summary>
-    /// 实时播放位置。与 <see cref="ComputeProgress"/> 同一套推算，
-    /// 但返回绝对时间而不是 0–1 的比例 —— 歌词要的是"第几秒"。
-    /// </summary>
-    private static TimeSpan? ComputePosition(GlobalSystemMediaTransportControlsSession session)
+    internal static TimeSpan ComputeSeekPosition(double fraction, TimeSpan duration)
     {
-        try
-        {
-            var timeline = session.GetTimelineProperties();
-            if (timeline is null) return null;
-            if (timeline.EndTime - timeline.StartTime <= TimeSpan.Zero) return null;
+        if (duration <= TimeSpan.Zero || double.IsNaN(fraction) || double.IsInfinity(fraction))
+            return TimeSpan.Zero;
 
-            var position = timeline.Position - timeline.StartTime;
+        var clamped = Math.Clamp(fraction, 0, 1);
+        var ticks = (long)Math.Round(duration.Ticks * clamped);
+        if (ticks <= 0) return TimeSpan.Zero;
+        if (ticks >= duration.Ticks) return duration;
+        return TimeSpan.FromTicks(ticks);
+    }
 
-            if (timeline.LastUpdatedTime > DateTimeOffset.MinValue)
-            {
-                var drift = DateTimeOffset.Now - timeline.LastUpdatedTime;
-                if (drift > TimeSpan.Zero && drift < TimeSpan.FromSeconds(10)) position += drift;
-            }
-
-            return position;
-        }
-        catch
-        {
+    internal static TimeSpan? ResolveOptimisticPosition(
+        TimeSpan target,
+        TimeSpan duration,
+        TimeSpan baseRaw,
+        DateTimeOffset baseUpdatedAt,
+        long createdTickMs,
+        TimeSpan? currentRaw,
+        DateTimeOffset currentUpdatedAt,
+        bool isPlaying,
+        long nowTickMs,
+        long holdMs = OptimisticSeekHoldMs)
+    {
+        if (duration <= TimeSpan.Zero || nowTickMs < createdTickMs || nowTickMs - createdTickMs >= holdMs)
             return null;
+
+        if (currentRaw is { } raw && currentUpdatedAt != baseUpdatedAt)
+        {
+            if (Math.Abs((raw - target).TotalSeconds) <= 2.5
+                || Math.Abs((raw - baseRaw).TotalSeconds) >= 1.5)
+            {
+                return null;
+            }
         }
+
+        var elapsed = isPlaying ? TimeSpan.FromMilliseconds(nowTickMs - createdTickMs) : TimeSpan.Zero;
+        return ClampPosition(target + elapsed, duration);
+    }
+
+    private static TimeSpan ClampPosition(TimeSpan position, TimeSpan duration)
+    {
+        if (position <= TimeSpan.Zero || duration <= TimeSpan.Zero) return TimeSpan.Zero;
+        return position >= duration ? duration : position;
     }
 
     /// <summary>
-    /// GSMTC 的 Position 不是实时的，只在 LastUpdatedTime 那一刻准确。
-    /// 播放中需要按经过时间本地推算，否则进度条会一秒一跳地卡住。
+    /// 统一推算当前有效播放位置与总时长（Seek 乐观锚点优先，随后退回 GSMTC 时间轴推算）。
     /// </summary>
-    private static double? ComputeProgress(GlobalSystemMediaTransportControlsSession session, bool isPlaying)
+    private (TimeSpan Position, TimeSpan Duration)? ResolvePosition(
+        GlobalSystemMediaTransportControlsSession session, bool isPlaying)
     {
         try
         {
@@ -848,8 +933,25 @@ public sealed class MediaSessionProvider : IIslandProvider
             var duration = timeline.EndTime - timeline.StartTime;
             if (duration <= TimeSpan.Zero) return null;
 
-            var position = timeline.Position - timeline.StartTime;
+            var raw = ClampPosition(timeline.Position - timeline.StartTime, duration);
+            if (_seekAnchor is { } anchor && ReferenceEquals(anchor.Session, session))
+            {
+                var optimistic = ResolveOptimisticPosition(
+                    anchor.Target,
+                    anchor.Duration,
+                    anchor.BaseRaw,
+                    anchor.BaseUpdatedAt,
+                    anchor.CreatedTickMs,
+                    raw,
+                    timeline.LastUpdatedTime,
+                    isPlaying,
+                    Environment.TickCount64);
+                if (optimistic is { } held) return (held, anchor.Duration);
 
+                _seekAnchor = null;
+            }
+
+            var position = raw;
             if (isPlaying && timeline.LastUpdatedTime > DateTimeOffset.MinValue)
             {
                 var drift = DateTimeOffset.Now - timeline.LastUpdatedTime;
@@ -857,11 +959,22 @@ public sealed class MediaSessionProvider : IIslandProvider
                 if (drift > TimeSpan.Zero && drift < TimeSpan.FromSeconds(10)) position += drift;
             }
 
-            return Math.Clamp(position.TotalSeconds / duration.TotalSeconds, 0, 1);
+            return (ClampPosition(position, duration), duration);
         }
         catch
         {
             return null;
         }
     }
+
+    /// <summary>实时播放位置（供歌词匹配与时间轴定位共用）。</summary>
+    private TimeSpan? ComputePosition(GlobalSystemMediaTransportControlsSession session, bool isPlaying)
+        => ResolvePosition(session, isPlaying)?.Position;
+
+    /// <summary>
+    /// GSMTC 的 Position 不是实时的，只在 LastUpdatedTime 那一刻准确。
+    /// 播放中需要按经过时间本地推算，否则进度条会一秒一跳地卡住。
+    /// </summary>
+    private double? ComputeProgress(GlobalSystemMediaTransportControlsSession session, bool isPlaying)
+        => ResolvePosition(session, isPlaying) is { } pos ? Math.Clamp(pos.Position.TotalSeconds / pos.Duration.TotalSeconds, 0, 1) : null;
 }
