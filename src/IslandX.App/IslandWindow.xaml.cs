@@ -714,8 +714,20 @@ public partial class IslandWindow : Window
         WindowInterop.ReassertTopmost(this);
     }
 
+    // 唤醒轻弹的初始速度脉冲（DIP/s）。
+    // 宽/高走错峰弹性参数（k=260/220, c=20），单次原地弹起约 +12×5px、约 500ms 回稳；
+    // 叠加 SpringValue.Impulse 的能量上界后，即便连续双击理论最大外扩也不超过 +26×10.8px，
+    // 落在 640×168 分层窗口与工具栏高度预算（高 ≤ 151.9）以内，不会顶出边界被裁切。
+    private const double ActivationBounceWidthVelocity = 420;
+    private const double ActivationBounceHeightVelocity = 160;
+    private const double ActivationBounceRadiusVelocity = 80;
+
+    internal IslandVisualState CurrentVisualState => ComputeState();
+    internal bool IsAutoCollapsePending => _collapseTimer.IsEnabled;
+    internal bool IsMorphAnimating => _renderHooked && (!_width.IsAtRest || !_height.IsAtRest);
+
     /// <summary>
-    /// 响应二次启动唤醒信号：重申置顶并恢复显示。
+    /// 响应二次启动唤醒信号：重申置顶、恢复显示，并给出视觉反馈（"我已经在运行了"）。
     /// 全屏让位期间直接忽略唤醒，避免强制显形后又在 3 秒巡检内被藏回造成闪烁。
     /// </summary>
     public void RevealFromActivation() => RevealFromActivation(WindowInterop.ShouldYieldToFullscreen());
@@ -728,8 +740,43 @@ public partial class IslandWindow : Window
             Visibility = Visibility.Visible;
 
         WindowInterop.ReassertTopmost(this);
-        ApplyState(animate: true);
+
+        if (_activity is not null && !_expanded)
+        {
+            // 胶囊或灵动点态下短暂展开，明确给出"已在运行"的视觉反馈，
+            // 随后复用既有宽限计时器平滑收回（指针悬停时交由 OnPointerLeave 接管）。
+            _expanded = true;
+            ApplyState(animate: true);
+            if (!_hovering) RestartCollapseTimer();
+        }
+        else
+        {
+            // 已处于展开态（如连续双击或手动展开）或尚无活动（空灵动点）：
+            // 目标不变，施加原地轻弹脉冲；若正处于自动收回倒计时，顺手续期。
+            ApplyState(animate: true);
+            ApplyActivationBounce();
+            if (_expanded && _collapseTimer.IsEnabled) RestartCollapseTimer();
+        }
+
         return true;
+    }
+
+    private void RestartCollapseTimer()
+    {
+        _collapseTimer.Stop();
+        _collapseTimer.Start();
+    }
+
+    private void ApplyActivationBounce()
+    {
+        _width.Configure(260, 20);
+        _height.Configure(220, 20);
+        _radius.Configure(220, 20);
+
+        _width.Impulse(ActivationBounceWidthVelocity);
+        _height.Impulse(ActivationBounceHeightVelocity);
+        _radius.Impulse(ActivationBounceRadiusVelocity);
+        HookRender();
     }
 
     // ================= 活动绑定 =================
@@ -923,6 +970,7 @@ public partial class IslandWindow : Window
         {
             // 活动消失时若正展开，先收起再变为灵动点
             _expanded = false;
+            _collapseTimer.Stop();
         }
 
         RefreshProgress();
@@ -1371,6 +1419,7 @@ public partial class IslandWindow : Window
 
     public void Collapse()
     {
+        _collapseTimer.Stop();
         if (!_expanded) return;
         _expanded = false;
         ApplyState(animate: true);
@@ -1380,7 +1429,11 @@ public partial class IslandWindow : Window
     public void SetDotMode(bool enabled)
     {
         _dotMode = enabled;
-        if (enabled) _expanded = false;
+        if (enabled)
+        {
+            _expanded = false;
+            _collapseTimer.Stop();
+        }
         ApplyState(animate: true);
     }
 
