@@ -55,6 +55,12 @@ if (args.Contains("--seek"))
     return WeatherProbe.MediaSeekTests.Run() ? 0 : 2;
 }
 
+if (args.Contains("--media-card"))
+{
+    var index = Array.IndexOf(args, "--media-card");
+    return WeatherProbe.MediaCardTests.Run(index + 1 < args.Length ? args[index + 1] : null) ? 0 : 2;
+}
+
 if (args.Contains("--network"))
 {
     return WeatherProbe.NetworkStatusTests.Run() ? 0 : 2;
@@ -259,6 +265,9 @@ if (args.Contains("--selftest") || args.Length == 0)
     Console.WriteLine();
 
     if (!WeatherProbe.MediaSeekTests.Run()) return 2;
+    Console.WriteLine();
+
+    if (!WeatherProbe.MediaCardTests.Run()) return 2;
     Console.WriteLine();
 
     if (!WeatherProbe.NetworkStatusTests.Run()) return 2;
