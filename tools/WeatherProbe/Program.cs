@@ -50,6 +50,11 @@ if (args.Contains("--single-instance"))
     return WeatherProbe.SingleInstanceTests.Run() ? 0 : 2;
 }
 
+if (args.Contains("--seek"))
+{
+    return WeatherProbe.MediaSeekTests.Run() ? 0 : 2;
+}
+
 if (args.Contains("--network"))
 {
     return WeatherProbe.NetworkStatusTests.Run() ? 0 : 2;
@@ -251,6 +256,9 @@ if (args.Contains("--selftest") || args.Length == 0)
     Console.WriteLine();
 
     if (!WeatherProbe.SingleInstanceTests.Run()) return 2;
+    Console.WriteLine();
+
+    if (!WeatherProbe.MediaSeekTests.Run()) return 2;
     Console.WriteLine();
 
     if (!WeatherProbe.NetworkStatusTests.Run()) return 2;

@@ -1,6 +1,5 @@
 using System.Threading;
 using System.Windows;
-using System.Windows.Threading;
 using IslandX;
 using IslandX.Contracts;
 using IslandX.Core;
@@ -223,20 +222,6 @@ internal static class SingleInstanceTests
     {
         var results = new List<(string Name, bool Ok, string Detail)>();
 
-        static void PumpUntil(Func<bool> predicate, int timeoutMs)
-        {
-            var deadline = Environment.TickCount64 + timeoutMs;
-            while (!predicate() && Environment.TickCount64 < deadline)
-            {
-                var frame = new DispatcherFrame();
-                Dispatcher.CurrentDispatcher.BeginInvoke(
-                    DispatcherPriority.Background,
-                    new Action(() => frame.Continue = false));
-                Dispatcher.PushFrame(frame);
-                if (!predicate()) Thread.Sleep(15);
-            }
-        }
-
         static IslandActivity SampleActivity() => new()
         {
             Id = "clock:test",
@@ -246,148 +231,115 @@ internal static class SingleInstanceTests
             Subtitle = "周四",
         };
 
-        var sta = new Thread(() =>
+        // 用例 6：全屏让位静默 + 胶囊/灵动点态唤醒短暂展开并在到期后自动收回原态
+        var case6 = WpfTestHost.Run(() =>
         {
+            var win = new IslandWindow();
+            var closed = false;
             try
             {
-                if (Application.Current is null)
-                {
-                    var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
-                    app.Resources["IconFont"] = new System.Windows.Media.FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets");
-                    app.Resources["UiFont"] = new System.Windows.Media.FontFamily("Microsoft YaHei UI, Segoe UI");
-                }
+                var scheduler = new ActivityScheduler();
+                win.BindScheduler(scheduler);
+                scheduler.Pin("clock", SampleActivity());
+                WpfTestHost.PumpUntil(() => win.CurrentVisualState == IslandVisualState.Pill, 1500);
+                var pillReady = win.CurrentVisualState == IslandVisualState.Pill;
 
-                // 用例 6：全屏让位静默 + 胶囊/灵动点态唤醒短暂展开并在到期后自动收回原态
-                try
-                {
-                    var win = new IslandWindow();
-                    var closed = false;
-                    try
-                    {
-                        var scheduler = new ActivityScheduler();
-                        win.BindScheduler(scheduler);
-                        scheduler.Pin("clock", SampleActivity());
-                        PumpUntil(() => win.CurrentVisualState == IslandVisualState.Pill, 1500);
-                        var pillReady = win.CurrentVisualState == IslandVisualState.Pill;
+                win.Visibility = Visibility.Hidden;
+                var skippedInFullscreen = !win.RevealFromActivation(yieldingToFullscreen: true)
+                    && win.Visibility == Visibility.Hidden
+                    && win.CurrentVisualState == IslandVisualState.Pill
+                    && !win.IsAutoCollapsePending;
 
-                        win.Visibility = Visibility.Hidden;
-                        var skippedInFullscreen = !win.RevealFromActivation(yieldingToFullscreen: true)
-                            && win.Visibility == Visibility.Hidden
-                            && win.CurrentVisualState == IslandVisualState.Pill
-                            && !win.IsAutoCollapsePending;
+                var expandedFromPill = win.RevealFromActivation(yieldingToFullscreen: false)
+                    && win.Visibility == Visibility.Visible
+                    && win.CurrentVisualState == IslandVisualState.Expanded
+                    && win.IsAutoCollapsePending;
 
-                        var expandedFromPill = win.RevealFromActivation(yieldingToFullscreen: false)
-                            && win.Visibility == Visibility.Visible
-                            && win.CurrentVisualState == IslandVisualState.Expanded
-                            && win.IsAutoCollapsePending;
+                win.Collapse();
+                var collapsedBackToPill = win.CurrentVisualState == IslandVisualState.Pill
+                    && !win.IsAutoCollapsePending;
 
-                        win.Collapse();
-                        var collapsedBackToPill = win.CurrentVisualState == IslandVisualState.Pill
-                            && !win.IsAutoCollapsePending;
+                // 灵动点模式下唤醒短暂展开，并验证真实宽限计时器到期后自动退回灵动点
+                win.SetDotMode(true);
+                var dotReady = win.CurrentVisualState == IslandVisualState.Dot;
+                var expandedFromDot = win.RevealFromActivation(yieldingToFullscreen: false)
+                    && win.CurrentVisualState == IslandVisualState.Expanded
+                    && win.IsAutoCollapsePending;
 
-                        // 灵动点模式下唤醒短暂展开，并验证真实宽限计时器到期后自动退回灵动点
-                        win.SetDotMode(true);
-                        var dotReady = win.CurrentVisualState == IslandVisualState.Dot;
-                        var expandedFromDot = win.RevealFromActivation(yieldingToFullscreen: false)
-                            && win.CurrentVisualState == IslandVisualState.Expanded
-                            && win.IsAutoCollapsePending;
+                WpfTestHost.PumpUntil(() => win.CurrentVisualState == IslandVisualState.Dot && !win.IsAutoCollapsePending, 5000);
+                var autoReturnedToDot = win.CurrentVisualState == IslandVisualState.Dot
+                    && !win.IsAutoCollapsePending;
 
-                        PumpUntil(() => win.CurrentVisualState == IslandVisualState.Dot && !win.IsAutoCollapsePending, 5000);
-                        var autoReturnedToDot = win.CurrentVisualState == IslandVisualState.Dot
-                            && !win.IsAutoCollapsePending;
+                win.Close();
+                closed = true;
+                var ignoredAfterClose = !win.RevealFromActivation(yieldingToFullscreen: false)
+                    && !win.IsAutoCollapsePending;
 
-                        win.Close();
-                        closed = true;
-                        var ignoredAfterClose = !win.RevealFromActivation(yieldingToFullscreen: false)
-                            && !win.IsAutoCollapsePending;
-
-                        var ok = pillReady && skippedInFullscreen && expandedFromPill
-                            && collapsedBackToPill && dotReady && expandedFromDot
-                            && autoReturnedToDot && ignoredAfterClose;
-                        results.Add((
-                            "6. STA WPF：RevealFromActivation 全屏静默，胶囊/灵动点态短暂展开并自动收回原态",
-                            ok,
-                            $"pill={pillReady}, fsSkip={skippedInFullscreen}, expPill={expandedFromPill}, backPill={collapsedBackToPill}, dot={dotReady}, expDot={expandedFromDot}, autoDot={autoReturnedToDot}, postClose={ignoredAfterClose}"));
-                    }
-                    finally
-                    {
-                        if (!closed) win.Close();
-                    }
-                }
-                catch (Exception ex)
-                {
-                    results.Add(("6. STA WPF：RevealFromActivation 全屏静默，胶囊/灵动点态短暂展开并自动收回原态", false, $"{ex.GetType().Name}: {ex.Message}"));
-                }
-
-                // 用例 7：空灵动点与已展开态（手动展开 / 连续唤醒）原地轻弹反馈，不误改手动展开寿命
-                try
-                {
-                    var win = new IslandWindow();
-                    var closed = false;
-                    try
-                    {
-                        // 无活动（空灵动点）：静止态下唤醒应直接唤起弹簧轻弹
-                        var emptyDotBounce = win.CurrentVisualState == IslandVisualState.Dot
-                            && !win.IsMorphAnimating
-                            && win.RevealFromActivation(yieldingToFullscreen: false)
-                            && win.CurrentVisualState == IslandVisualState.Dot
-                            && !win.IsAutoCollapsePending
-                            && win.IsMorphAnimating;
-
-                        var scheduler = new ActivityScheduler();
-                        win.BindScheduler(scheduler);
-                        scheduler.Pin("clock", SampleActivity());
-                        PumpUntil(() => win.CurrentVisualState == IslandVisualState.Pill, 1500);
-
-                        // 手动展开（非唤醒触发）：再次唤醒应原地轻弹，但不得私自启动自动收回计时器
-                        win.ToggleExpanded();
-                        var manualExpanded = win.CurrentVisualState == IslandVisualState.Expanded
-                            && !win.IsAutoCollapsePending;
-                        var manualBounceKeepOpen = win.RevealFromActivation(yieldingToFullscreen: false)
-                            && win.CurrentVisualState == IslandVisualState.Expanded
-                            && !win.IsAutoCollapsePending
-                            && win.IsMorphAnimating;
-
-                        // 由唤醒展开后再次唤醒：保持展开且自动收回计时器持续有效
-                        win.Collapse();
-                        var firstWake = win.RevealFromActivation(yieldingToFullscreen: false)
-                            && win.CurrentVisualState == IslandVisualState.Expanded
-                            && win.IsAutoCollapsePending;
-                        var secondWake = win.RevealFromActivation(yieldingToFullscreen: false)
-                            && win.CurrentVisualState == IslandVisualState.Expanded
-                            && win.IsAutoCollapsePending
-                            && win.IsMorphAnimating;
-
-                        win.Close();
-                        closed = true;
-
-                        var ok = emptyDotBounce && manualExpanded && manualBounceKeepOpen && firstWake && secondWake;
-                        results.Add((
-                            "7. STA WPF：空灵动点与已展开态唤醒触发原地轻弹，不劫持手动展开",
-                            ok,
-                            $"emptyDot={emptyDotBounce}, manual={manualExpanded}, keepOpen={manualBounceKeepOpen}, wake1={firstWake}, wake2={secondWake}"));
-                    }
-                    finally
-                    {
-                        if (!closed) win.Close();
-                    }
-                }
-                catch (Exception ex)
-                {
-                    results.Add(("7. STA WPF：空灵动点与已展开态唤醒触发原地轻弹，不劫持手动展开", false, $"{ex.GetType().Name}: {ex.Message}"));
-                }
+                var ok = pillReady && skippedInFullscreen && expandedFromPill
+                    && collapsedBackToPill && dotReady && expandedFromDot
+                    && autoReturnedToDot && ignoredAfterClose;
+                return (ok,
+                    $"pill={pillReady}, fsSkip={skippedInFullscreen}, expPill={expandedFromPill}, backPill={collapsedBackToPill}, dot={dotReady}, expDot={expandedFromDot}, autoDot={autoReturnedToDot}, postClose={ignoredAfterClose}");
             }
-            catch (Exception ex)
+            finally
             {
-                results.Add(("6-7. STA WPF：RevealFromActivation 视觉反馈自检", false, $"{ex.GetType().Name}: {ex.Message}"));
+                if (!closed) win.Close();
             }
         });
-        sta.SetApartmentState(ApartmentState.STA);
-        sta.Start();
-        if (!sta.Join(20_000))
+        results.Add(("6. STA WPF：RevealFromActivation 全屏静默，胶囊/灵动点态短暂展开并自动收回原态", case6.Ok, case6.Detail));
+
+        // 用例 7：空灵动点与已展开态（手动展开 / 连续唤醒）原地轻弹反馈，不误改手动展开寿命
+        var case7 = WpfTestHost.Run(() =>
         {
-            results.Add(("6-7. STA WPF：RevealFromActivation 视觉反馈自检", false, "STA 超时"));
-        }
+            var win = new IslandWindow();
+            var closed = false;
+            try
+            {
+                // 无活动（空灵动点）：静止态下唤醒应直接唤起弹簧轻弹
+                var emptyDotBounce = win.CurrentVisualState == IslandVisualState.Dot
+                    && !win.IsMorphAnimating
+                    && win.RevealFromActivation(yieldingToFullscreen: false)
+                    && win.CurrentVisualState == IslandVisualState.Dot
+                    && !win.IsAutoCollapsePending
+                    && win.IsMorphAnimating;
+
+                var scheduler = new ActivityScheduler();
+                win.BindScheduler(scheduler);
+                scheduler.Pin("clock", SampleActivity());
+                WpfTestHost.PumpUntil(() => win.CurrentVisualState == IslandVisualState.Pill, 1500);
+
+                // 手动展开（非唤醒触发）：再次唤醒应原地轻弹，但不得私自启动自动收回计时器
+                win.ToggleExpanded();
+                var manualExpanded = win.CurrentVisualState == IslandVisualState.Expanded
+                    && !win.IsAutoCollapsePending;
+                var manualBounceKeepOpen = win.RevealFromActivation(yieldingToFullscreen: false)
+                    && win.CurrentVisualState == IslandVisualState.Expanded
+                    && !win.IsAutoCollapsePending
+                    && win.IsMorphAnimating;
+
+                // 由唤醒展开后再次唤醒：保持展开且自动收回计时器持续有效
+                win.Collapse();
+                var firstWake = win.RevealFromActivation(yieldingToFullscreen: false)
+                    && win.CurrentVisualState == IslandVisualState.Expanded
+                    && win.IsAutoCollapsePending;
+                var secondWake = win.RevealFromActivation(yieldingToFullscreen: false)
+                    && win.CurrentVisualState == IslandVisualState.Expanded
+                    && win.IsAutoCollapsePending
+                    && win.IsMorphAnimating;
+
+                win.Close();
+                closed = true;
+
+                var ok = emptyDotBounce && manualExpanded && manualBounceKeepOpen && firstWake && secondWake;
+                return (ok,
+                    $"emptyDot={emptyDotBounce}, manual={manualExpanded}, keepOpen={manualBounceKeepOpen}, wake1={firstWake}, wake2={secondWake}");
+            }
+            finally
+            {
+                if (!closed) win.Close();
+            }
+        });
+        results.Add(("7. STA WPF：空灵动点与已展开态唤醒触发原地轻弹，不劫持手动展开", case7.Ok, case7.Detail));
 
         return results;
     }

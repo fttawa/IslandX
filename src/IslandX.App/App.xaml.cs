@@ -83,6 +83,7 @@ public partial class App : Application
         _island.OnPrevious = () => _media.SkipPreviousAsync();
         _island.OnTogglePlay = () => _media.TogglePlayPauseAsync();
         _island.OnNext = () => _media.SkipNextAsync();
+        _island.OnSeek = fraction => _media.SeekToFractionAsync(fraction);
 
         // 音频能量源：让频谱条随音乐律动。采集失败不影响其余功能
         _audio = new AudioPulse();

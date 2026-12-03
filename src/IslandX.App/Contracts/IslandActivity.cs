@@ -29,6 +29,9 @@ public sealed record IslandActivity
     /// <summary>0–1；为 null 时不显示进度条。</summary>
     public double? Progress { get; init; }
 
+    /// <summary>进度条是否支持点击/拖拽跳转（Seek）。只有支持跳转的媒体会话为 true，时钟等只读进度保持 false。</summary>
+    public bool CanSeek { get; init; }
+
     /// <summary>展开态的封面图（如专辑封面）。</summary>
     public ImageSource? Artwork { get; init; }
 
