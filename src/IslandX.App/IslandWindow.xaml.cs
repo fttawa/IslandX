@@ -674,9 +674,11 @@ public partial class IslandWindow : Window
     }
 
     private Action<ActivitySet>? _winnerChangedHandler;
+    private bool _isClosed;
 
     protected override void OnClosed(EventArgs e)
     {
+        _isClosed = true;
         UnregisterHotKeys();
         Microsoft.Win32.SystemEvents.DisplaySettingsChanged -= OnDisplaySettingsChanged;
         if (_scheduler is not null && _winnerChangedHandler is not null)
@@ -710,6 +712,24 @@ public partial class IslandWindow : Window
 
         if (Visibility != Visibility.Visible) Visibility = Visibility.Visible;
         WindowInterop.ReassertTopmost(this);
+    }
+
+    /// <summary>
+    /// 响应二次启动唤醒信号：重申置顶并恢复显示。
+    /// 全屏让位期间直接忽略唤醒，避免强制显形后又在 3 秒巡检内被藏回造成闪烁。
+    /// </summary>
+    public void RevealFromActivation() => RevealFromActivation(WindowInterop.ShouldYieldToFullscreen());
+
+    internal bool RevealFromActivation(bool yieldingToFullscreen)
+    {
+        if (_isClosed || yieldingToFullscreen) return false;
+
+        if (Visibility != Visibility.Visible)
+            Visibility = Visibility.Visible;
+
+        WindowInterop.ReassertTopmost(this);
+        ApplyState(animate: true);
+        return true;
     }
 
     // ================= 活动绑定 =================
