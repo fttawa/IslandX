@@ -187,9 +187,14 @@ public sealed class MediaSessionProvider : IIslandProvider
 
     public async Task StartAsync()
     {
+        if (_disposed) return;
+
         try
         {
-            _manager = await GlobalSystemMediaTransportControlsSessionManager.RequestAsync();
+            var manager = await GlobalSystemMediaTransportControlsSessionManager.RequestAsync();
+            if (_disposed) return;
+
+            _manager = manager;
             _manager.CurrentSessionChanged += OnCurrentSessionChanged;
 
             // SessionsChanged 也要订：更丰富的那个会话可能**后到**（InfLink 比网易云
@@ -197,13 +202,23 @@ public sealed class MediaSessionProvider : IIslandProvider
             // 只订前者就会一直挂在先到的那个残缺会话上。
             _manager.SessionsChanged += OnSessionsChanged;
 
-            AttachSession(await PickSessionAsync(_manager));
+            var picked = await PickSessionAsync(_manager);
+            if (_disposed)
+            {
+                _manager.CurrentSessionChanged -= OnCurrentSessionChanged;
+                _manager.SessionsChanged -= OnSessionsChanged;
+                _manager = null;
+                DetachSession();
+                return;
+            }
+
+            AttachSession(picked);
         }
         catch (Exception ex)
         {
             // 媒体服务不可用时静默降级，不能因为一个 Provider 挂掉整个岛
             System.Diagnostics.Debug.WriteLine($"[media] 初始化失败: {ex.Message}");
-            ActivityChanged?.Invoke(null);
+            if (!_disposed) ActivityChanged?.Invoke(null);
         }
     }
 
@@ -368,6 +383,7 @@ public sealed class MediaSessionProvider : IIslandProvider
     private void AttachSession(GlobalSystemMediaTransportControlsSession? session)
     {
         DetachSession();
+        if (_disposed) return;
         _session = session;
 
         if (_session is null)
