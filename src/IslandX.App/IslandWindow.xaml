@@ -283,18 +283,29 @@
                                            TextTrimming="CharacterEllipsis"
                                            Margin="0,3,0,0"/>
 
-                                <!-- 进度条 -->
-                                <Border x:Name="ProgressTrack"
-                                        Height="3" CornerRadius="1.5"
-                                        Background="#24FFFFFF"
-                                        Margin="0,12,0,0"
-                                        HorizontalAlignment="Stretch">
-                                    <Border x:Name="ProgressFill"
-                                            CornerRadius="1.5"
-                                            Background="#E0FFFFFF"
-                                            HorizontalAlignment="Left"
-                                            Width="0"/>
-                                </Border>
+                                <!-- 进度条（15px 命中带，外边距补偿后视觉占位与原 3px 轨道完全一致）-->
+                                <Grid x:Name="ProgressHitTarget"
+                                      Height="15"
+                                      Background="Transparent"
+                                      Margin="0,6,0,-6"
+                                      HorizontalAlignment="Stretch"
+                                      IsHitTestVisible="False">
+                                    <Border x:Name="ProgressTrack"
+                                            Height="3" CornerRadius="1.5"
+                                            Background="#24FFFFFF"
+                                            VerticalAlignment="Center"
+                                            HorizontalAlignment="Stretch"
+                                            RenderTransformOrigin="0.5,0.5">
+                                        <Border.RenderTransform>
+                                            <ScaleTransform x:Name="ProgressTrackScale" ScaleY="1"/>
+                                        </Border.RenderTransform>
+                                        <Border x:Name="ProgressFill"
+                                                CornerRadius="1.5"
+                                                Background="#E0FFFFFF"
+                                                HorizontalAlignment="Left"
+                                                Width="0"/>
+                                    </Border>
+                                </Grid>
 
                                 <!-- 迷你柱状图 + 横轴说明。天气用它画降水预报；
                                      渲染层只知道"一排 0–1 的柱子"，不知道那是雨。 -->

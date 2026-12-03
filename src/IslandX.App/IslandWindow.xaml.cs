@@ -194,6 +194,9 @@ public partial class IslandWindow : Window
     /// </summary>
     private readonly SpringValue _titleHold = new(0, 400, 38);
 
+    /// <summary>展开态进度条悬停/拖拽增粗进度（0 = 常态 3px，1 = 1.8× 高度）。</summary>
+    private readonly SpringValue _progressHover = new(0, 320, 26);
+
     private readonly SpringValue[] _allSprings;
 
     // ===== 歌词双层轮换 =====
@@ -292,6 +295,9 @@ public partial class IslandWindow : Window
     private bool _expanded;
     private bool _hovering;
     private bool _dotMode;
+    private bool _progressHovering;
+    private bool _seeking;
+    private double _seekFraction;
 
     /// <summary>限帧用的时间累积器：被跳过的 vsync 的时长留在这里，不丢弃。</summary>
     private double _pendingDt;
@@ -318,6 +324,10 @@ public partial class IslandWindow : Window
     public Func<Task>? OnPrevious { get; set; }
     public Func<Task>? OnTogglePlay { get; set; }
     public Func<Task>? OnNext { get; set; }
+    public Func<double, Task>? OnSeek { get; set; }
+
+    internal bool IsProgressSeekable => ProgressHitTarget.IsHitTestVisible;
+    internal bool IsSeeking => _seeking;
 
     public IslandWindow()
     {
@@ -326,7 +336,7 @@ public partial class IslandWindow : Window
         _allSprings =
         [
             _width, _height, _radius, _compactOpacity, _expandedOpacity,
-            _contentSwap, _split, _lyricSwap, _titleHold,
+            _contentSwap, _split, _lyricSwap, _titleHold, _progressHover,
         ];
 
         // 尺寸弹簧按像素量级判定静止；透明度与 Split 展开度留在默认的 0–1 量级。
@@ -365,7 +375,7 @@ public partial class IslandWindow : Window
         _collapseTimer.Tick += (_, _) =>
         {
             _collapseTimer.Stop();
-            if (!_hovering) Collapse();
+            if (!_hovering && !_seeking) Collapse();
         };
 
 #if DEBUG
@@ -689,6 +699,7 @@ public partial class IslandWindow : Window
         _progressTimer.Stop();
         _guardTimer.Stop();
         _collapseTimer.Stop();
+        CancelSeek();
         UnhookRender();
         base.OnClosed(e);
     }
@@ -935,7 +946,11 @@ public partial class IslandWindow : Window
             TransportPanel.Visibility = activity.HasTransportControls ? Visibility.Visible : Visibility.Collapsed;
             PlayPauseGlyph.Text = activity.IsPlaying ? "\uE769" : "\uE768";  // 暂停 / 播放
 
-            ProgressTrack.Visibility = activity.Progress is null ? Visibility.Collapsed : Visibility.Visible;
+            ProgressHitTarget.Visibility = activity.Progress is null ? Visibility.Collapsed : Visibility.Visible;
+            var canSeek = activity.Progress is not null && activity.CanSeek;
+            ProgressHitTarget.IsHitTestVisible = canSeek;
+            ProgressHitTarget.Cursor = canSeek ? Cursors.Hand : Cursors.Arrow;
+            if (!canSeek && (_seeking || _progressHovering)) CancelSeek();
 
             // 柱状图：有数据才占位。Visibility 是 AffectsMeasure，会触发一次布局 ——
             // 这里可以接受（活动切换本来就要重新布局），但绝不能挪到每帧的路径上
@@ -971,6 +986,7 @@ public partial class IslandWindow : Window
             // 活动消失时若正展开，先收起再变为灵动点
             _expanded = false;
             _collapseTimer.Stop();
+            CancelSeek();
         }
 
         RefreshProgress();
@@ -1326,7 +1342,9 @@ public partial class IslandWindow : Window
 
     private void RefreshProgress()
     {
-        var progress = (_scheduler?.Peek() ?? _activity)?.Progress;
+        var progress = _seeking
+            ? Math.Clamp(_seekFraction, 0, 1)
+            : (_scheduler?.Peek() ?? _activity)?.Progress;
 
         if (progress is null)
         {
@@ -1378,12 +1396,145 @@ public partial class IslandWindow : Window
         PrevButton.MouseLeftButtonUp += (_, e) => { e.Handled = true; Invoke(OnPrevious); };
         PlayButton.MouseLeftButtonUp += (_, e) => { e.Handled = true; Invoke(OnTogglePlay); };
         NextButton.MouseLeftButtonUp += (_, e) => { e.Handled = true; Invoke(OnNext); };
+
+        WireProgressSeekInteractions();
+    }
+
+    internal static double ComputeProgressFraction(double pointerX, double trackWidth)
+    {
+        if (trackWidth <= 0 || double.IsNaN(pointerX) || double.IsNaN(trackWidth)) return 0;
+        return Math.Clamp(pointerX / trackWidth, 0, 1);
+    }
+
+    private void WireProgressSeekInteractions()
+    {
+        ProgressHitTarget.MouseEnter += (_, _) =>
+        {
+            if (!IsProgressSeekable) return;
+            _progressHovering = true;
+            _progressHover.SetTarget(1.0);
+            HookRender();
+        };
+
+        ProgressHitTarget.MouseLeave += (_, _) =>
+        {
+            _progressHovering = false;
+            if (!_seeking)
+            {
+                _progressHover.SetTarget(0.0);
+                if (!_progressHover.IsAtRest) HookRender();
+            }
+        };
+
+        ProgressHitTarget.MouseLeftButtonDown += (_, e) =>
+        {
+            var fraction = ComputeProgressFraction(e.GetPosition(ProgressTrack).X, ProgressTrack.ActualWidth);
+            if (!BeginSeekAt(fraction)) return;
+
+            e.Handled = true;
+            ProgressHitTarget.CaptureMouse();
+        };
+
+        ProgressHitTarget.MouseMove += (_, e) =>
+        {
+            if (!_seeking) return;
+            UpdateSeekAt(ComputeProgressFraction(e.GetPosition(ProgressTrack).X, ProgressTrack.ActualWidth));
+        };
+
+        ProgressHitTarget.MouseLeftButtonUp += (_, e) =>
+        {
+            if (!_seeking)
+            {
+                if (IsProgressSeekable) e.Handled = true;
+                return;
+            }
+
+            e.Handled = true;
+            var fraction = ComputeProgressFraction(e.GetPosition(ProgressTrack).X, ProgressTrack.ActualWidth);
+            CommitSeekAt(fraction);
+            if (ProgressHitTarget.IsMouseCaptured)
+                ProgressHitTarget.ReleaseMouseCapture();
+        };
+
+        ProgressHitTarget.LostMouseCapture += (_, _) =>
+        {
+            if (_seeking) CancelSeek(resumeAutoCollapseIfNeeded: true);
+        };
+    }
+
+    internal bool BeginSeekAt(double fraction)
+    {
+        if (!IsProgressSeekable || double.IsNaN(fraction) || double.IsInfinity(fraction)) return false;
+
+        _seeking = true;
+        _collapseTimer.Stop();
+        _seekFraction = Math.Clamp(fraction, 0, 1);
+        _progressHover.SetTarget(1.0);
+        HookRender();
+        RefreshProgress();
+        return true;
+    }
+
+    internal void UpdateSeekAt(double fraction)
+    {
+        if (!_seeking || double.IsNaN(fraction) || double.IsInfinity(fraction)) return;
+
+        _seekFraction = Math.Clamp(fraction, 0, 1);
+        RefreshProgress();
+    }
+
+    internal bool CommitSeekAt(double fraction)
+    {
+        if (!_seeking) return false;
+
+        _seekFraction = double.IsNaN(fraction) || double.IsInfinity(fraction)
+            ? _seekFraction
+            : Math.Clamp(fraction, 0, 1);
+        RefreshProgress();
+        _seeking = false;
+        InvokeSeek(_seekFraction);
+
+        _progressHover.SetTarget(_progressHovering ? 1.0 : 0.0);
+        if (!_progressHover.IsAtRest) HookRender();
+
+        if (_expanded && !_hovering) _collapseTimer.Start();
+        return true;
+    }
+
+    private void CancelSeek(bool resumeAutoCollapseIfNeeded = false)
+    {
+        var wasSeeking = _seeking;
+        _seeking = false;
+        _progressHovering = false;
+        _progressHover.SetTarget(0.0);
+        if (ProgressHitTarget.IsMouseCaptured) ProgressHitTarget.ReleaseMouseCapture();
+        if (wasSeeking) RefreshProgress();
+        if (!_progressHover.IsAtRest) HookRender();
+        if (resumeAutoCollapseIfNeeded && _expanded && !_hovering) _collapseTimer.Start();
     }
 
     private static void Invoke(Func<Task>? action)
     {
         if (action is null) return;
         _ = action();
+    }
+
+    private void InvokeSeek(double fraction)
+    {
+        if (OnSeek is { } action)
+            _ = InvokeSeekAsync(action, fraction);
+    }
+
+    private static async Task InvokeSeekAsync(Func<double, Task> action, double fraction)
+    {
+        try
+        {
+            await action(fraction).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Debug.WriteLine($"[island] Seek 失败: {ex.Message}");
+        }
     }
 
     private void OnPointerEnter()
@@ -1397,8 +1548,8 @@ public partial class IslandWindow : Window
     {
         _hovering = false;
 
-        // 展开态给一个宽限期，避免鼠标稍微滑出就立刻收起
-        if (_expanded) _collapseTimer.Start();
+        // 展开态给一个宽限期，避免鼠标稍微滑出就立刻收起（进度条拖拽期间暂缓收起）
+        if (_expanded && !_seeking) _collapseTimer.Start();
 
         // 离开岛体同样要开始收工具栏。原先只有 Toolbar.MouseLeave 会启动它，
         // 于是"工具栏 → 岛体 → 移开"这条路上没人再启动过计时器，
@@ -1414,12 +1565,14 @@ public partial class IslandWindow : Window
 
         _expanded = !_expanded;
         _collapseTimer.Stop();
+        if (!_expanded) CancelSeek();
         ApplyState(animate: true);
     }
 
     public void Collapse()
     {
         _collapseTimer.Stop();
+        CancelSeek();
         if (!_expanded) return;
         _expanded = false;
         ApplyState(animate: true);
@@ -1433,6 +1586,7 @@ public partial class IslandWindow : Window
         {
             _expanded = false;
             _collapseTimer.Stop();
+            CancelSeek();
         }
         ApplyState(animate: true);
     }
@@ -1913,6 +2067,10 @@ public partial class IslandWindow : Window
                 Spectrum.SetValues(_audio.Spectrum);
             }
         }
+
+        var scaleY = 1 + (0.8 * Math.Clamp(_progressHover.Current, 0, 1));
+        if (Math.Abs(ProgressTrackScale.ScaleY - scaleY) > 0.001)
+            ProgressTrackScale.ScaleY = scaleY;
 
 #if DEBUG
         UpdateDebugProbe(w, h, r);
