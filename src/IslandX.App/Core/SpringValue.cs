@@ -135,6 +135,40 @@ public sealed class SpringValue
         IsAtRest = true;
     }
 
+    /// <summary>
+    /// 施加瞬时速度脉冲：目标值不变，让弹簧原地轻弹一下再自然回稳。
+    ///
+    /// 若当前已在同方向偏离目标，按能量守恒扣除剩余速度上限（<c>v² + k·Δx²/m ≤ v₀²</c>），
+    /// 保证连续触发也不会越过单次脉冲的振幅上界，避免把岛体顶出分层窗口边界。
+    /// </summary>
+    public void Impulse(double velocity)
+    {
+        if (Math.Abs(velocity) < double.Epsilon) return;
+
+        var displacement = _current - _target;
+        var maxSpeed = Math.Abs(velocity);
+        if (displacement * velocity > 0)
+        {
+            var remainingSq = (velocity * velocity) - (Stiffness * displacement * displacement / Mass);
+            if (remainingSq <= 0) return;
+            maxSpeed = Math.Sqrt(remainingSq);
+        }
+
+        var capped = Math.CopySign(maxSpeed, velocity);
+        var needsBoost = velocity > 0 ? _velocity < capped : _velocity > capped;
+        if (!needsBoost) return;
+
+        _velocity = capped;
+        _start = _current;
+        _invTravel = 0;
+        _elapsed = 0;
+        PeakOvershoot = 0;
+        PeakBacktrack = 0;
+        BacktrackMs = 0;
+        SettleMs = 0;
+        IsAtRest = false;
+    }
+
     /// <summary>配置弹簧参数，用于不同转场使用不同手感。</summary>
     public SpringValue Configure(double stiffness, double damping, double mass = 1)
     {
