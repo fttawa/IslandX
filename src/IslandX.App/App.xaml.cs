@@ -10,9 +10,7 @@ namespace IslandX;
 
 public partial class App : Application
 {
-    private const string SingleInstanceName = @"Global\IslandX.SingleInstance.v1";
-
-    private Mutex? _singleInstance;
+    private SingleInstanceGuard? _singleInstance;
     private IslandWindow? _island;
     private TrayIconHost? _tray;
     private ActivityScheduler? _scheduler;
@@ -61,10 +59,12 @@ public partial class App : Application
             Diag.Log($"!!! 未观察的 Task 异常: {args.Exception}");
         };
 
-        _singleInstance = new Mutex(true, SingleInstanceName, out var isFirstInstance);
-        if (!isFirstInstance)
+        _singleInstance = SingleInstanceGuard.AcquireOrSignal();
+        if (!_singleInstance.IsPrimaryInstance)
         {
-            // 已有实例在跑，静默退出，不弹窗打扰
+            // 已有实例在跑（已向新版发唤醒信号，或探测到旧版 0.1.1 锁），本进程直接退出
+            _singleInstance.Dispose();
+            _singleInstance = null;
             Shutdown();
             return;
         }
@@ -120,6 +120,8 @@ public partial class App : Application
         _island.BindScheduler(_scheduler);
         if (_config.DotMode) _island.SetDotMode(true);
         _island.Show();
+        _singleInstance.StartListening(() =>
+            Dispatcher.BeginInvoke(() => _island?.RevealFromActivation()));
 
         // 托盘与设置窗口共用这一个对象。两处各接一遍的话，加一个开关就得改两处，
         // 而漏改的那处不会有编译错误 —— 只会表现为"从一处改了、另一处没跟着变"
@@ -331,13 +333,14 @@ public partial class App : Application
 
     protected override void OnExit(ExitEventArgs e)
     {
+        // 优先释放单实例锁与唤醒事件，避免清理音频/会话期间用户立即重新启动时撞锁
+        _singleInstance?.Dispose();
+        _singleInstance = null;
+
         _scheduler?.StopAll();
         _audio?.Dispose();
         _tray?.Dispose();
         _island?.Close();
-
-        _singleInstance?.Dispose();
-        _singleInstance = null;
 
         base.OnExit(e);
     }
