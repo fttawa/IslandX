@@ -194,8 +194,35 @@ public partial class IslandWindow : Window
     /// </summary>
     private readonly SpringValue _titleHold = new(0, 400, 38);
 
-    /// <summary>展开态进度条悬停/拖拽增粗进度（0 = 常态 3px，1 = 1.8× 高度）。</summary>
+    /// <summary>
+    /// 进度条点击跳转的弹簧参数（ζ≈0.744，约 2.4% 轻微过冲，95% 到位 ~192ms，回稳 ~567ms）。
+    /// 柔和滑向点击位置，与岛体其它弹簧手感统一。
+    /// </summary>
+    internal const double ProgressClickStiffness = 260;
+    internal const double ProgressClickDamping = 24;
+
+    /// <summary>
+    /// 进度条拖拽跟踪的弹簧参数（ζ≈0.941，0% 过冲，匀速扫过跟手延迟 ~57ms，停手 ~246ms 回稳）。
+    /// 高刚度近临界阻尼，既抹平硬跟指针的生硬感，也不产生明显拖尾。
+    /// </summary>
+    internal const double ProgressDragStiffness = 950;
+    internal const double ProgressDragDamping = 58;
+
+    /// <summary>
+    /// 进度条显示弹簧的静止尺度（归一化 0–1 空间）。
+    /// 0.05 对应 400px 轨道约 0.2px 精度，与尺寸弹簧 0.25px 阈值一致，避免提前截断末尾约 4px。
+    /// </summary>
+    internal const double ProgressDisplayRestScale = 0.05;
+
+    /// <summary>区分单击微抖动与连续拖拽的行程阈值（约 2–3px）。</summary>
+    private const double ProgressDragThreshold = 0.008;
+
+    /// <summary>展开态进度条悬停/拖拽增粗与柔光淡入进度（0 = 常态 3px，1 = 1.8× 高度 + 柔光全亮）。</summary>
     private readonly SpringValue _progressHover = new(0, 320, 26);
+
+    /// <summary>展开态进度条填充比例的显示弹簧（归一化 0–1；仅用户点击/拖拽/松手滑行期间启用）。</summary>
+    private readonly SpringValue _progressDisplay =
+        new(0, ProgressClickStiffness, ProgressClickDamping) { RestScale = ProgressDisplayRestScale };
 
     private readonly SpringValue[] _allSprings;
 
@@ -298,6 +325,9 @@ public partial class IslandWindow : Window
     private bool _progressHovering;
     private bool _seeking;
     private double _seekFraction;
+    private double _seekStartFraction;
+    private bool _seekDragged;
+    private bool _progressAnimatingSeek;
 
     /// <summary>限帧用的时间累积器：被跳过的 vsync 的时长留在这里，不丢弃。</summary>
     private double _pendingDt;
@@ -328,6 +358,12 @@ public partial class IslandWindow : Window
 
     internal bool IsProgressSeekable => ProgressHitTarget.IsHitTestVisible;
     internal bool IsSeeking => _seeking;
+    internal bool IsProgressAnimating => _progressAnimatingSeek && !_progressDisplay.IsAtRest;
+    internal double ProgressDisplayTarget => _progressDisplay.Target;
+    internal double ProgressDisplayCurrent => _progressDisplay.Current;
+    internal double ProgressGlowOpacity => ProgressGlow.Opacity;
+    internal bool IsProgressSpringsAtRest => _progressDisplay.IsAtRest && _progressHover.IsAtRest;
+    internal bool IsRenderHooked => _renderHooked;
 
     public IslandWindow()
     {
@@ -336,7 +372,7 @@ public partial class IslandWindow : Window
         _allSprings =
         [
             _width, _height, _radius, _compactOpacity, _expandedOpacity,
-            _contentSwap, _split, _lyricSwap, _titleHold, _progressHover,
+            _contentSwap, _split, _lyricSwap, _titleHold, _progressHover, _progressDisplay,
         ];
 
         // 尺寸弹簧按像素量级判定静止；透明度与 Split 展开度留在默认的 0–1 量级。
@@ -845,6 +881,15 @@ public partial class IslandWindow : Window
         {
             CaptureContentSnapshot();
 
+            // 换歌时立刻终止旧歌的进度条滑行/拖拽，避免新歌从旧歌位置倒滑回起点
+            _progressAnimatingSeek = false;
+            if (_seeking)
+            {
+                _seeking = false;
+                _seekDragged = false;
+                if (ProgressHitTarget.IsMouseCaptured) ProgressHitTarget.ReleaseMouseCapture();
+            }
+
             // 换歌：上一首的歌词要从两层里清掉，否则新歌前奏期间旧词还挂在那儿。
             // 清 _lyricText 也顺带保证新歌第一句一定触发进场动画 ——
             // 万一它和上一首最后一句文本相同（"啦啦啦"之类），不清就判定成"没换句"。
@@ -950,7 +995,8 @@ public partial class IslandWindow : Window
             var canSeek = activity.Progress is not null && activity.CanSeek;
             ProgressHitTarget.IsHitTestVisible = canSeek;
             ProgressHitTarget.Cursor = canSeek ? Cursors.Hand : Cursors.Arrow;
-            if (!canSeek && (_seeking || _progressHovering)) CancelSeek();
+            if (activity.Progress is null) _progressAnimatingSeek = false;
+            if (!canSeek && (_seeking || _progressHovering || _progressAnimatingSeek)) CancelSeek();
 
             // 柱状图：有数据才占位。Visibility 是 AffectsMeasure，会触发一次布局 ——
             // 这里可以接受（活动切换本来就要重新布局），但绝不能挪到每帧的路径上
@@ -1340,20 +1386,48 @@ public partial class IslandWindow : Window
         return Math.Ceiling(formatted.WidthIncludingTrailingWhitespace) + 1;
     }
 
+    private void ApplyProgressFillWidth(double fraction)
+    {
+        var track = ProgressTrack.ActualWidth;
+        if (track <= 0) return;
+
+        var targetPx = Math.Clamp(track * fraction, 0, track);
+        if (Math.Abs(ProgressFill.Width - targetPx) > 0.05)
+        {
+            ProgressFill.Width = targetPx;
+            ProgressGlow.Width = targetPx;
+            ProgressHeadGlowShift.X = targetPx - 9;
+        }
+
+        var headOpacity = ProgressFill.Width > 0.5 ? Math.Clamp(_progressHover.Current, 0, 1) : 0;
+        if (Math.Abs(ProgressHeadGlow.Opacity - headOpacity) > 0.001)
+            ProgressHeadGlow.Opacity = headOpacity;
+    }
+
     private void RefreshProgress()
     {
-        var progress = _seeking
-            ? Math.Clamp(_seekFraction, 0, 1)
-            : (_scheduler?.Peek() ?? _activity)?.Progress;
+        if (_seeking) return;
 
-        if (progress is null)
+        var progress = (_scheduler?.Peek() ?? _activity)?.Progress;
+        if (progress is not { } value || !double.IsFinite(value))
         {
+            _progressAnimatingSeek = false;
+            _progressDisplay.SnapTo(0);
             ProgressFill.Width = 0;
+            ProgressGlow.Width = 0;
+            ProgressHeadGlow.Opacity = 0;
         }
         else
         {
-            var track = ProgressTrack.ActualWidth;
-            if (track > 0) ProgressFill.Width = Math.Clamp(track * progress.Value, 0, track);
+            if (_progressAnimatingSeek)
+            {
+                if (!_progressDisplay.IsAtRest) return;
+                _progressAnimatingSeek = false;
+            }
+
+            // 正常播放推进直接 SnapTo，零延迟、空闲 0 CPU，松手停稳后也不会因播放器微差触发二次滑动
+            _progressDisplay.SnapTo(Math.Clamp(value, 0, 1));
+            ApplyProgressFillWidth(_progressDisplay.Current);
         }
 
 #if DEBUG
@@ -1466,12 +1540,17 @@ public partial class IslandWindow : Window
     {
         if (!IsProgressSeekable || double.IsNaN(fraction) || double.IsInfinity(fraction)) return false;
 
+        var clamped = Math.Clamp(fraction, 0, 1);
+        _seekStartFraction = clamped;
+        _seekDragged = false;
+        _seekFraction = clamped;
         _seeking = true;
+        _progressAnimatingSeek = true;
         _collapseTimer.Stop();
-        _seekFraction = Math.Clamp(fraction, 0, 1);
         _progressHover.SetTarget(1.0);
+        _progressDisplay.Configure(ProgressClickStiffness, ProgressClickDamping);
+        _progressDisplay.SetTarget(clamped);
         HookRender();
-        RefreshProgress();
         return true;
     }
 
@@ -1479,8 +1558,16 @@ public partial class IslandWindow : Window
     {
         if (!_seeking || double.IsNaN(fraction) || double.IsInfinity(fraction)) return;
 
-        _seekFraction = Math.Clamp(fraction, 0, 1);
-        RefreshProgress();
+        var clamped = Math.Clamp(fraction, 0, 1);
+        _seekFraction = clamped;
+        if (!_seekDragged && Math.Abs(clamped - _seekStartFraction) >= ProgressDragThreshold)
+        {
+            _seekDragged = true;
+            _progressDisplay.Configure(ProgressDragStiffness, ProgressDragDamping);
+        }
+
+        _progressDisplay.SetTarget(clamped);
+        HookRender();
     }
 
     internal bool CommitSeekAt(double fraction)
@@ -1490,8 +1577,25 @@ public partial class IslandWindow : Window
         _seekFraction = double.IsNaN(fraction) || double.IsInfinity(fraction)
             ? _seekFraction
             : Math.Clamp(fraction, 0, 1);
-        RefreshProgress();
+
+        if (!_seekDragged && Math.Abs(_seekFraction - _seekStartFraction) >= ProgressDragThreshold)
+        {
+            _seekDragged = true;
+            _progressDisplay.Configure(ProgressDragStiffness, ProgressDragDamping);
+        }
+
         _seeking = false;
+        _progressDisplay.SetTarget(_seekFraction);
+        if (!_progressDisplay.IsAtRest)
+        {
+            HookRender();
+        }
+        else
+        {
+            _progressAnimatingSeek = false;
+            ApplyProgressFillWidth(_seekFraction);
+        }
+
         InvokeSeek(_seekFraction);
 
         _progressHover.SetTarget(_progressHovering ? 1.0 : 0.0);
@@ -1503,12 +1607,14 @@ public partial class IslandWindow : Window
 
     private void CancelSeek(bool resumeAutoCollapseIfNeeded = false)
     {
-        var wasSeeking = _seeking;
+        var wasActive = _seeking || _progressAnimatingSeek;
         _seeking = false;
+        _seekDragged = false;
+        _progressAnimatingSeek = false;
         _progressHovering = false;
         _progressHover.SetTarget(0.0);
         if (ProgressHitTarget.IsMouseCaptured) ProgressHitTarget.ReleaseMouseCapture();
-        if (wasSeeking) RefreshProgress();
+        if (wasActive) RefreshProgress();
         if (!_progressHover.IsAtRest) HookRender();
         if (resumeAutoCollapseIfNeeded && _expanded && !_hovering) _collapseTimer.Start();
     }
@@ -2068,9 +2174,24 @@ public partial class IslandWindow : Window
             }
         }
 
-        var scaleY = 1 + (0.8 * Math.Clamp(_progressHover.Current, 0, 1));
+        if (_progressAnimatingSeek || !_progressDisplay.IsAtRest)
+        {
+            if (ProgressHitTarget.Visibility == Visibility.Visible)
+                ApplyProgressFillWidth(_progressDisplay.Current);
+
+            if (!_seeking && _progressDisplay.IsAtRest)
+                _progressAnimatingSeek = false;
+        }
+
+        var hover = Math.Clamp(_progressHover.Current, 0, 1);
+        var scaleY = 1 + (0.8 * hover);
         if (Math.Abs(ProgressTrackScale.ScaleY - scaleY) > 0.001)
             ProgressTrackScale.ScaleY = scaleY;
+        if (Math.Abs(ProgressGlow.Opacity - hover) > 0.001)
+            ProgressGlow.Opacity = hover;
+        var headOpacity = ProgressFill.Width > 0.5 ? hover : 0;
+        if (Math.Abs(ProgressHeadGlow.Opacity - headOpacity) > 0.001)
+            ProgressHeadGlow.Opacity = headOpacity;
 
 #if DEBUG
         UpdateDebugProbe(w, h, r);

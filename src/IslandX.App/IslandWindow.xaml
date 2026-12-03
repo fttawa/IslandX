@@ -283,13 +283,32 @@
                                            TextTrimming="CharacterEllipsis"
                                            Margin="0,3,0,0"/>
 
-                                <!-- 进度条（15px 命中带，外边距补偿后视觉占位与原 3px 轨道完全一致）-->
+                                <!-- 进度条（15px 命中带，外边距补偿后视觉占位与原 3px 轨道完全一致；
+                                     纯渐变悬停柔光，禁 BlurEffect 以避免分层窗口位图缓存开销）-->
                                 <Grid x:Name="ProgressHitTarget"
                                       Height="15"
                                       Background="Transparent"
                                       Margin="0,6,0,-6"
                                       HorizontalAlignment="Stretch"
                                       IsHitTestVisible="False">
+                                    <Border x:Name="ProgressGlow"
+                                            Height="15"
+                                            CornerRadius="7.5"
+                                            HorizontalAlignment="Left"
+                                            VerticalAlignment="Center"
+                                            IsHitTestVisible="False"
+                                            Opacity="0"
+                                            Width="0">
+                                        <Border.Background>
+                                            <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+                                                <GradientStop Color="#00FFFFFF" Offset="0"/>
+                                                <GradientStop Color="#22FFFFFF" Offset="0.28"/>
+                                                <GradientStop Color="#52FFFFFF" Offset="0.5"/>
+                                                <GradientStop Color="#22FFFFFF" Offset="0.72"/>
+                                                <GradientStop Color="#00FFFFFF" Offset="1"/>
+                                            </LinearGradientBrush>
+                                        </Border.Background>
+                                    </Border>
                                     <Border x:Name="ProgressTrack"
                                             Height="3" CornerRadius="1.5"
                                             Background="#24FFFFFF"
@@ -305,6 +324,24 @@
                                                 HorizontalAlignment="Left"
                                                 Width="0"/>
                                     </Border>
+                                    <Ellipse x:Name="ProgressHeadGlow"
+                                             Width="18"
+                                             Height="15"
+                                             HorizontalAlignment="Left"
+                                             VerticalAlignment="Center"
+                                             IsHitTestVisible="False"
+                                             Opacity="0">
+                                        <Ellipse.RenderTransform>
+                                            <TranslateTransform x:Name="ProgressHeadGlowShift"/>
+                                        </Ellipse.RenderTransform>
+                                        <Ellipse.Fill>
+                                            <RadialGradientBrush>
+                                                <GradientStop Color="#78FFFFFF" Offset="0"/>
+                                                <GradientStop Color="#28FFFFFF" Offset="0.45"/>
+                                                <GradientStop Color="#00FFFFFF" Offset="1"/>
+                                            </RadialGradientBrush>
+                                        </Ellipse.Fill>
+                                    </Ellipse>
                                 </Grid>
 
                                 <!-- 迷你柱状图 + 横轴说明。天气用它画降水预报；
