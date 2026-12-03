@@ -99,6 +99,7 @@ public partial class App : Application
         RegisterToggleable(_power, "电源");
         RegisterToggleable(new VolumeProvider(), "音量");
         RegisterToggleable(new ClipboardProvider(), "剪贴板 / 截图");
+        RegisterToggleable(new NetworkStatusProvider(), "网络");
 
         // 天气不进 _toggleable：它要定位 + 联网，属于该由用户显式开启的那一类，
         // 和其余"显示哪些事件"的开关不是一回事（那些默认全开）。
