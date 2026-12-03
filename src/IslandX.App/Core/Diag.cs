@@ -30,12 +30,57 @@ public static class Diag
 
     /// <summary>日志上限。卡死可能反复发生，不能让它涨到几百兆。</summary>
     private const long MaxBytes = 8L * 1024 * 1024;
+    private const long MaxCrashLogBytes = 256L * 1024;
 
+    private static readonly Lock CrashGate = new();
     private static long _written;
 
     public static bool Enabled { get; private set; }
 
     public static string Path { get; private set; } = "";
+
+    public static string DefaultCrashLogPath => System.IO.Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "IslandX", "crash.log");
+
+    /// <summary>
+    /// 常开崩溃日志：不依赖 ISLANDX_DIAG，确保启动失败或未处理异常总能留下可排查线索。
+    /// 超过 256 KB 自动轮转到 crash.log.1，任何 I/O 故障静默吞掉绝不二次抛错。
+    /// </summary>
+    internal static string WriteCrash(string stage, object? error, string? customCrashLogPath = null)
+    {
+        var path = string.IsNullOrWhiteSpace(customCrashLogPath) ? DefaultCrashLogPath : customCrashLogPath;
+
+        try
+        {
+            lock (CrashGate)
+            {
+                var dir = System.IO.Path.GetDirectoryName(path);
+                if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+
+                if (File.Exists(path) && new FileInfo(path).Length >= MaxCrashLogBytes)
+                {
+                    var backup = path + ".1";
+                    File.Move(path, backup, overwrite: true);
+                }
+
+                var sb = new StringBuilder();
+                sb.AppendLine($"=== [{DateTime.Now:yyyy-MM-dd HH:mm:ss.fff}] {stage} ===");
+                sb.AppendLine($"PID={Environment.ProcessId} .NET={Environment.Version}");
+                sb.AppendLine($"Exe={Environment.ProcessPath ?? "(unknown)"}");
+                sb.AppendLine($"BaseDir={AppContext.BaseDirectory}");
+                sb.AppendLine(error?.ToString() ?? "(null error)");
+                sb.AppendLine();
+
+                File.AppendAllText(path, sb.ToString(), new UTF8Encoding(false));
+            }
+        }
+        catch
+        {
+            // 写崩溃日志失败不能再引发二次崩溃
+        }
+
+        return path;
+    }
 
     /// <summary>
     /// 开始记录。每次启动**截断重写** —— 手动复现时只关心这一次的日志，

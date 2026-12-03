@@ -673,10 +673,17 @@ public partial class IslandWindow : Window
         ApplyVisuals();
     }
 
+    private Action<ActivitySet>? _winnerChangedHandler;
+
     protected override void OnClosed(EventArgs e)
     {
         UnregisterHotKeys();
         Microsoft.Win32.SystemEvents.DisplaySettingsChanged -= OnDisplaySettingsChanged;
+        if (_scheduler is not null && _winnerChangedHandler is not null)
+        {
+            _scheduler.WinnerChanged -= _winnerChangedHandler;
+            _winnerChangedHandler = null;
+        }
         _progressTimer.Stop();
         _guardTimer.Stop();
         _collapseTimer.Stop();
@@ -712,9 +719,13 @@ public partial class IslandWindow : Window
 
     public void BindScheduler(ActivityScheduler scheduler)
     {
+        if (_scheduler is not null && _winnerChangedHandler is not null)
+            _scheduler.WinnerChanged -= _winnerChangedHandler;
+
         _scheduler = scheduler;
-        scheduler.WinnerChanged += set =>
+        _winnerChangedHandler = set =>
             Dispatcher.InvokeAsync(() => SetActivitySet(set), DispatcherPriority.Normal);
+        scheduler.WinnerChanged += _winnerChangedHandler;
     }
 
     private void SetActivitySet(ActivitySet set)

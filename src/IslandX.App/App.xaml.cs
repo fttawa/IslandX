@@ -45,14 +45,21 @@ public partial class App : Application
         {
             // 只记录、不吞 —— 吞掉会把"崩溃"变成"莫名其妙的卡住"，
             // 那比崩溃更难查
+            Diag.WriteCrash("DispatcherUnhandledException", args.Exception);
             Diag.Log($"!!! UI 未处理异常: {args.Exception}");
         };
 
         AppDomain.CurrentDomain.UnhandledException += (_, args) =>
+        {
+            Diag.WriteCrash("AppDomain.UnhandledException", args.ExceptionObject);
             Diag.Log($"!!! 后台未处理异常: {args.ExceptionObject}");
+        };
 
         TaskScheduler.UnobservedTaskException += (_, args) =>
+        {
+            Diag.WriteCrash("TaskScheduler.UnobservedTaskException", args.Exception);
             Diag.Log($"!!! 未观察的 Task 异常: {args.Exception}");
+        };
 
         _singleInstance = new Mutex(true, SingleInstanceName, out var isFirstInstance);
         if (!isFirstInstance)

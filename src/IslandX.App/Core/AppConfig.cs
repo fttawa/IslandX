@@ -116,30 +116,51 @@ public sealed class AppConfig
 
     private static string FilePath => Path.Combine(Directory, "config.json");
 
-    public static AppConfig Load()
+    public static AppConfig Load() => LoadFromFile(FilePath);
+
+    internal static AppConfig LoadFromFile(string path)
     {
         try
         {
-            if (!File.Exists(FilePath)) return new AppConfig();
-            var json = File.ReadAllText(FilePath);
-            return JsonSerializer.Deserialize<AppConfig>(json, Options) ?? new AppConfig();
+            if (!File.Exists(path)) return new AppConfig();
+            var json = File.ReadAllText(path);
+            var cfg = JsonSerializer.Deserialize<AppConfig>(json, Options) ?? new AppConfig();
+            cfg.Normalize();
+            return cfg;
         }
         catch
         {
+            AtomicFile.BackupCorrupt(path);
             return new AppConfig();
         }
     }
 
-    public void Save()
+    public void Save() => SaveToFile(FilePath);
+
+    internal void SaveToFile(string path)
     {
         try
         {
-            System.IO.Directory.CreateDirectory(Directory);
-            File.WriteAllText(FilePath, JsonSerializer.Serialize(this, Options));
+            Normalize();
+            AtomicFile.WriteJson(path, this, Options);
         }
         catch
         {
             // 磁盘满 / 权限不足 —— 配置丢了不影响本次运行
         }
+    }
+
+    internal void Normalize()
+    {
+        Providers ??= [];
+
+        if (Latitude is { } lat && (!double.IsFinite(lat) || lat < -90 || lat > 90))
+            Latitude = null;
+
+        if (Longitude is { } lon && (!double.IsFinite(lon) || lon < -180 || lon > 180))
+            Longitude = null;
+
+        if (!Enum.IsDefined(LyricTranslation))
+            LyricTranslation = LyricTranslationMode.Both;
     }
 }
