@@ -60,6 +60,11 @@ if (args.Contains("--network"))
     return WeatherProbe.NetworkStatusTests.Run() ? 0 : 2;
 }
 
+if (args.Contains("--centering"))
+{
+    return WeatherProbe.WindowCenteringTests.Run() ? 0 : 2;
+}
+
 // 判据自检管不到的那一半（Phira）：拿**真存档**过一遍解析器。
 // 自检喂的是我手写的样本，而样本编码的是我以为的格式 —— 这一环在歌词上已经栽过一次
 // （tlyric 格式判断错，自检全绿而线上一行译文都没有）。
@@ -262,6 +267,9 @@ if (args.Contains("--selftest") || args.Length == 0)
     Console.WriteLine();
 
     if (!WeatherProbe.NetworkStatusTests.Run()) return 2;
+    Console.WriteLine();
+
+    if (!WeatherProbe.WindowCenteringTests.Run()) return 2;
     Console.WriteLine();
 }
 
