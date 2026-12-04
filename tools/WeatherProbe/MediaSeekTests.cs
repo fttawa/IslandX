@@ -155,7 +155,7 @@ internal static class MediaSeekTests
                     var idleSnapOk = !win.IsProgressAnimating
                         && Math.Abs(win.ProgressDisplayCurrent - 0.2) < 1e-9
                         && Math.Abs(win.ProgressDisplayTarget - 0.2) < 1e-9
-                        && win.ProgressGlowOpacity < 0.001;
+                        && win.ProgressHoverLevel < 0.001;
 
                     // 正常播放推进：直接 SnapTo 到新进度，不触发弹簧滑行
                     scheduler.Pin("media", media with { Progress = 0.28 });
@@ -163,7 +163,7 @@ internal static class MediaSeekTests
                     var playbackSnapOk = !win.IsProgressAnimating
                         && Math.Abs(win.ProgressDisplayCurrent - 0.28) < 1e-9
                         && Math.Abs(win.ProgressDisplayTarget - 0.28) < 1e-9
-                        && win.ProgressGlowOpacity < 0.001;
+                        && win.ProgressHoverLevel < 0.001;
 
                     // 点击提交：进入平滑弹簧滑行，目标 0.75；滑行期间播放刷新不打断；停稳后摘除渲染循环回零 CPU，且新进度直接 SnapTo 不二次滑动
                     var clickBegan = win.BeginSeekAt(0.75)
@@ -190,7 +190,7 @@ internal static class MediaSeekTests
                         && win.IsProgressSpringsAtRest
                         && !win.IsRenderHooked
                         && Math.Abs(win.ProgressDisplayCurrent - 0.75) < 1e-9
-                        && win.ProgressGlowOpacity < 0.001;
+                        && win.ProgressHoverLevel < 0.001;
 
                     scheduler.Pin("media", media with { Progress = 0.76 });
                     WpfTestHost.PumpUntil(() => Math.Abs(win.ProgressDisplayCurrent - 0.76) < 1e-9, 1500);
@@ -198,11 +198,11 @@ internal static class MediaSeekTests
                         && Math.Abs(win.ProgressDisplayCurrent - 0.76) < 1e-9
                         && Math.Abs(win.ProgressDisplayTarget - 0.76) < 1e-9;
 
-                    // 拖拽过程中柔光随 _progressHover 平滑淡入，提交并停稳后自动回到透明且摘除渲染循环
+                    // 拖拽过程中轨道增粗与滑块弹出平滑到位，提交并停稳后自动回到常态且摘除渲染循环
                     var dragBegan = win.BeginSeekAt(0.25) && win.IsSeeking && !win.IsAutoCollapsePending;
                     win.UpdateSeekAt(0.60);
-                    WpfTestHost.PumpUntil(() => win.ProgressGlowOpacity > 0.5, 1500);
-                    var glowFadedIn = win.IsSeeking && win.ProgressGlowOpacity > 0.5;
+                    WpfTestHost.PumpUntil(() => win.ProgressHoverLevel > 0.5, 1500);
+                    var glowFadedIn = win.IsSeeking && win.ProgressHoverLevel > 0.5;
                     var dragCommitted = win.CommitSeekAt(0.65)
                         && !win.IsSeeking
                         && seekCalls.Count == 2
@@ -212,7 +212,7 @@ internal static class MediaSeekTests
                     var glowSettledOff = win.IsProgressSpringsAtRest
                         && !win.IsRenderHooked
                         && Math.Abs(win.ProgressDisplayCurrent - 0.65) < 1e-9
-                        && win.ProgressGlowOpacity < 0.001;
+                        && win.ProgressHoverLevel < 0.001;
 
                     // 滑行途中切新歌：立刻取消滑行并直接贴合新歌进度，不从旧歌倒滑
                     var switchTrackStart = win.BeginSeekAt(0.85)

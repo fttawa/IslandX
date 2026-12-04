@@ -746,7 +746,8 @@ public sealed class MediaSessionProvider : IIslandProvider
             var isPlaying = status == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing;
             AdvanceTimer(isPlaying);
 
-            var progress = ComputeProgress(session, isPlaying);
+            var position = ResolvePosition(session, isPlaying);
+            var progress = position is { } p ? (double?)Math.Clamp(p.Position.TotalSeconds / p.Duration.TotalSeconds, 0, 1) : null;
             var canSeek = progress is not null && (playback?.Controls?.IsPlaybackPositionEnabled ?? false);
             var (lyric, lyricSub) = CurrentLyric(session, isPlaying);
 
@@ -760,6 +761,7 @@ public sealed class MediaSessionProvider : IIslandProvider
                 Title = _cachedTitle,
                 Subtitle = string.IsNullOrEmpty(_cachedArtist) ? null : _cachedArtist,
                 Progress = progress,
+                ProgressDuration = position?.Duration,
                 CanSeek = canSeek,
                 Lyric = lyric,
                 LyricSub = lyricSub,
@@ -971,10 +973,4 @@ public sealed class MediaSessionProvider : IIslandProvider
     private TimeSpan? ComputePosition(GlobalSystemMediaTransportControlsSession session, bool isPlaying)
         => ResolvePosition(session, isPlaying)?.Position;
 
-    /// <summary>
-    /// GSMTC 的 Position 不是实时的，只在 LastUpdatedTime 那一刻准确。
-    /// 播放中需要按经过时间本地推算，否则进度条会一秒一跳地卡住。
-    /// </summary>
-    private double? ComputeProgress(GlobalSystemMediaTransportControlsSession session, bool isPlaying)
-        => ResolvePosition(session, isPlaying) is { } pos ? Math.Clamp(pos.Position.TotalSeconds / pos.Duration.TotalSeconds, 0, 1) : null;
 }

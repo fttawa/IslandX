@@ -41,7 +41,7 @@ public partial class IslandWindow : Window
     /// 圆角跟着走保持半圆，否则加高后两端会从"胶囊"变成"圆角矩形"。
     /// </summary>
     private const double PillHeightTwoLine = 54, PillRadiusTwoLine = 27;
-    private const double ExpandedHeight = 140, ExpandedRadius = 26;
+    private const double ExpandedHeight = 140, MediaExpandedHeight = 176, ExpandedRadius = 26;
     private const double PeekScale = 1.06;      // 悬停时胶囊轻微"呼吸"
     /// <summary>收起态 ↔ 展开态切换时，内容的淡入淡出位移量。</summary>
     private const double ContentShift = 8;
@@ -88,7 +88,7 @@ public partial class IslandWindow : Window
     /// 窗口 640×168 各留 ≥16 的余量。若把入场阻尼再调低（更弹），先重算这笔账，
     /// 否则过冲的形状会探出窗口边被硬切。
     /// </summary>
-    private const double BodyCanvasWidth = 560, BodyCanvasHeight = 140;
+    private const double BodyCanvasWidth = 560, BodyCanvasHeight = 176;
 
     /// <summary>感应区的基准边长，实际尺寸靠 ScaleTransform 撑开。</summary>
     private const double HitBase = 100;
@@ -217,12 +217,32 @@ public partial class IslandWindow : Window
     /// <summary>区分单击微抖动与连续拖拽的行程阈值（约 2–3px）。</summary>
     private const double ProgressDragThreshold = 0.008;
 
-    /// <summary>展开态进度条悬停/拖拽增粗与柔光淡入进度（0 = 常态 3px，1 = 1.8× 高度 + 柔光全亮）。</summary>
+    /// <summary>音乐卡片自适应宽度区间：保证左 88px 大封面与右两行标题/进度/控制区比例舒展。</summary>
+    private const double MediaExpandedMinWidth = 420, MediaExpandedMaxWidth = 480;
+
+    /// <summary>滑块按压放大倍率与轨道悬停增粗倍率（4 → 7 DIP）。</summary>
+    private const double ProgressThumbPressedScale = 1.18;
+    private const double ProgressTrackHoverGain = 0.75;
+
+    /// <summary>展开态进度条悬停/拖拽增粗与气泡显隐进度（0 = 常态 4px，1 = 7px + 气泡可见）。</summary>
     private readonly SpringValue _progressHover = new(0, 320, 26);
 
     /// <summary>展开态进度条填充比例的显示弹簧（归一化 0–1；仅用户点击/拖拽/松手滑行期间启用）。</summary>
     private readonly SpringValue _progressDisplay =
         new(0, ProgressClickStiffness, ProgressClickDamping) { RestScale = ProgressDisplayRestScale };
+
+    /// <summary>滑块显隐与按压缩放弹簧（进场轻弹 ζ≈0.61，退场不回弹 ζ≈0.89，0.05px 级收敛）。</summary>
+    private readonly SpringValue _progressThumb = new(0, 460, 26) { RestScale = 0.5 };
+
+    private double _progressHoverFraction;
+    private bool? _expandedMediaLayout;
+    private bool? _expandedMediaHasProgress;
+
+    // 进度装饰脏检查缓存：常态与律动/形变帧不重复写 Text / Visibility，维持每帧零布局
+    private bool _lastHasTime;
+    private int _lastElapsedSeconds = -1;
+    private int _lastRemainingSeconds = -1;
+    private int _lastTipSeconds = -1;
 
     private readonly SpringValue[] _allSprings;
 
@@ -361,18 +381,28 @@ public partial class IslandWindow : Window
     internal bool IsProgressAnimating => _progressAnimatingSeek && !_progressDisplay.IsAtRest;
     internal double ProgressDisplayTarget => _progressDisplay.Target;
     internal double ProgressDisplayCurrent => _progressDisplay.Current;
-    internal double ProgressGlowOpacity => ProgressGlow.Opacity;
-    internal bool IsProgressSpringsAtRest => _progressDisplay.IsAtRest && _progressHover.IsAtRest;
+    internal double ProgressHoverLevel => _progressHover.Current;
+    internal bool IsProgressSpringsAtRest => _progressDisplay.IsAtRest
+        && _progressHover.IsAtRest
+        && _progressThumb.IsAtRest;
     internal bool IsRenderHooked => _renderHooked;
 
     public IslandWindow()
     {
         InitializeComponent();
+        _windowHeightIdle = Height;
+        ProgressTrack.SizeChanged += (_, _) =>
+        {
+            UpdateProgressTrackClip();
+            ApplyProgressFillWidth(_progressDisplay.Current);
+        };
+        ProgressTip.SizeChanged += (_, _) => UpdateProgressTipPosition();
 
         _allSprings =
         [
             _width, _height, _radius, _compactOpacity, _expandedOpacity,
-            _contentSwap, _split, _lyricSwap, _titleHold, _progressHover, _progressDisplay,
+            _contentSwap, _split, _lyricSwap, _titleHold, _progressHover,
+            _progressDisplay, _progressThumb,
         ];
 
         // 尺寸弹簧按像素量级判定静止；透明度与 Split 展开度留在默认的 0–1 量级。
@@ -889,6 +919,7 @@ public partial class IslandWindow : Window
                 _seekDragged = false;
                 if (ProgressHitTarget.IsMouseCaptured) ProgressHitTarget.ReleaseMouseCapture();
             }
+            if (!_progressHovering) _progressHover.SetTarget(0);
 
             // 换歌：上一首的歌词要从两层里清掉，否则新歌前奏期间旧词还挂在那儿。
             // 清 _lyricText 也顺带保证新歌第一句一定触发进场动画 ——
@@ -983,12 +1014,12 @@ public partial class IslandWindow : Window
 
             ExpandedTitle.Text = activity.Title;
             ExpandedSubtitle.Text = activity.Subtitle ?? "";
+            ConfigureExpandedMediaLayout(activity);
 
             ExpandedArtwork.Source = activity.Artwork;
             ArtworkFallback.Text = activity.Glyph;
             ArtworkFallback.Visibility = noArt ? Visibility.Visible : Visibility.Collapsed;
 
-            TransportPanel.Visibility = activity.HasTransportControls ? Visibility.Visible : Visibility.Collapsed;
             PlayPauseGlyph.Text = activity.IsPlaying ? "\uE769" : "\uE768";  // 暂停 / 播放
 
             ProgressHitTarget.Visibility = activity.Progress is null ? Visibility.Collapsed : Visibility.Visible;
@@ -997,6 +1028,7 @@ public partial class IslandWindow : Window
             ProgressHitTarget.Cursor = canSeek ? Cursors.Hand : Cursors.Arrow;
             if (activity.Progress is null) _progressAnimatingSeek = false;
             if (!canSeek && (_seeking || _progressHovering || _progressAnimatingSeek)) CancelSeek();
+            UpdateProgressThumbTarget();
 
             // 柱状图：有数据才占位。Visibility 是 AffectsMeasure，会触发一次布局 ——
             // 这里可以接受（活动切换本来就要重新布局），但绝不能挪到每帧的路径上
@@ -1346,10 +1378,89 @@ public partial class IslandWindow : Window
     private bool ShowSpectrumFor(IslandActivity activity) =>
         activity.HasTransportControls && _audio is { IsAvailable: true };
 
-    /// <summary>展开态同样按标题实测宽度撑开，否则长曲名会被固定宽度切掉。</summary>
+    /// <summary>
+    /// 切换音乐与非音乐展开卡的排版参数，全程不拆装可视树、不改变左侧 88×88 大封面尺寸。
+    /// 间距严格对齐 4px 网格，仅在卡片类型或进度条显隐切换时写布局属性。
+    /// </summary>
+    private void ConfigureExpandedMediaLayout(IslandActivity activity)
+    {
+        var media = activity.HasTransportControls;
+        var tip = media ? activity.Title : null;
+        if (!Equals(ExpandedTitle.ToolTip, tip))
+            ExpandedTitle.ToolTip = tip;
+
+        if (_expandedMediaLayout != media)
+        {
+            _expandedMediaLayout = media;
+            _expandedMediaHasProgress = null;
+
+            ExpandedTitle.FontSize = media ? 15 : 17;
+            ExpandedTitle.TextWrapping = media ? TextWrapping.Wrap : TextWrapping.NoWrap;
+            ExpandedTitle.LineHeight = media ? 21 : double.NaN;
+            ExpandedTitle.LineStackingStrategy = media
+                ? LineStackingStrategy.BlockLineHeight
+                : LineStackingStrategy.MaxHeight;
+            // 两行 = 2 × 21 = 42，但不能卡死在 42：125% 缩放下 42 DIP = 52.5px，
+            // UseLayoutRounding 下第二行会被判定超高而挤掉（实测 125% 下上限 43 仍只剩一行，44 才稳定两行）。
+            // 留 2 DIP 余量（仍远小于三行的 63），第三行照样会被截掉。
+            ExpandedTitle.MaxHeight = media ? 44 : double.PositiveInfinity;
+
+            ExpandedSubtitle.Margin = new Thickness(0, media ? 4 : 3, 0, 0);
+            ExpandedSubtitle.LineHeight = media ? 16 : double.NaN;
+            ExpandedSubtitle.LineStackingStrategy = media
+                ? LineStackingStrategy.BlockLineHeight
+                : LineStackingStrategy.MaxHeight;
+
+            ProgressHitTarget.Height = media ? 20 : 15;
+            ProgressHitTarget.Margin = media
+                ? new Thickness(0, 12, 0, 0)
+                : new Thickness(0, 6, 0, -6);
+
+            ProgressVisualLayer.Height = media ? 12 : 15;
+            ProgressVisualLayer.VerticalAlignment = media
+                ? VerticalAlignment.Bottom
+                : VerticalAlignment.Center;
+
+            var trackHeight = media ? 4.0 : 3.0;
+            var radius = new CornerRadius(trackHeight / 2);
+            ProgressTrack.Height = trackHeight;
+            ProgressTrack.CornerRadius = radius;
+            ProgressFill.CornerRadius = radius;
+
+            TransportPanel.Visibility = media ? Visibility.Visible : Visibility.Collapsed;
+            if (!media) MediaTimeRow.Visibility = Visibility.Collapsed;
+        }
+
+        if (media)
+        {
+            var hasProgress = activity.Progress is not null;
+            if (_expandedMediaHasProgress != hasProgress)
+            {
+                _expandedMediaHasProgress = hasProgress;
+                TransportPanel.HorizontalAlignment = hasProgress
+                    ? HorizontalAlignment.Center
+                    : HorizontalAlignment.Left;
+                TransportPanel.Margin = new Thickness(0, hasProgress ? 4 : 12, 0, 0);
+            }
+        }
+    }
+
+    /// <summary>
+    /// 展开态自适应宽度。音乐卡支持两行自然换行，按半行宽在 [420, 480] 内随标题长度自适应；
+    /// 非音乐卡沿用原有单行实测宽度算法。
+    /// </summary>
     private double MeasureExpandedWidth(IslandActivity activity)
     {
         var pixelsPerDip = VisualTreeHelper.GetDpi(this).PixelsPerDip;
+
+        if (activity.HasTransportControls)
+        {
+            var titleSingle = MeasureText(activity.Title, 15, FontWeights.SemiBold, pixelsPerDip);
+            var subSingle = MeasureText(activity.Subtitle ?? "", 12, FontWeights.Normal, pixelsPerDip);
+            var rightNeeded = Math.Max(subSingle, Math.Ceiling(titleSingle * 0.54));
+            var mediaTotal = ExpandedPad + ExpandedArtSize + ExpandedGap + rightNeeded + ExpandedPad;
+            return Math.Clamp(Math.Ceiling(mediaTotal), MediaExpandedMinWidth, MediaExpandedMaxWidth);
+        }
 
         var textWidth = Math.Max(
             MeasureText(activity.Title, 17, FontWeights.SemiBold, pixelsPerDip),
@@ -1386,22 +1497,149 @@ public partial class IslandWindow : Window
         return Math.Ceiling(formatted.WidthIncludingTrailingWhitespace) + 1;
     }
 
+    private void UpdateProgressTrackClip()
+    {
+        var w = ProgressTrack.ActualWidth;
+        var h = ProgressTrack.ActualHeight;
+        if (w <= 0 || h <= 0) return;
+
+        var r = h / 2;
+        var clip = new RectangleGeometry(new Rect(0, 0, w, h), r, r);
+        clip.Freeze();
+        ProgressTrackInner.Clip = clip;
+    }
+
+    private void UpdateProgressThumbTarget()
+    {
+        var interactive = _activity?.HasTransportControls == true
+            && _activity.Progress is not null
+            && _activity.CanSeek
+            && _expanded
+            && (_seeking || _progressHovering);
+        var target = interactive ? (_seeking ? ProgressThumbPressedScale : 1.0) : 0.0;
+
+        // 进场轻弹、退场干脆不回弹，与 Split 圆、开关动效同族
+        _progressThumb.Configure(460, target > 0 ? 26 : 38);
+        _progressThumb.SetTarget(target);
+    }
+
     private void ApplyProgressFillWidth(double fraction)
     {
         var track = ProgressTrack.ActualWidth;
-        if (track <= 0) return;
-
-        var targetPx = Math.Clamp(track * fraction, 0, track);
-        if (Math.Abs(ProgressFill.Width - targetPx) > 0.05)
+        if (track > 0)
         {
-            ProgressFill.Width = targetPx;
-            ProgressGlow.Width = targetPx;
-            ProgressHeadGlowShift.X = targetPx - 9;
+            var targetPx = Math.Clamp(track * fraction, 0, track);
+            if (Math.Abs(ProgressFill.Width - targetPx) > 0.05)
+                ProgressFill.Width = targetPx;
+
+            var thumbX = targetPx - 6;
+            if (Math.Abs(ProgressThumbShift.X - thumbX) > 0.05)
+                ProgressThumbShift.X = thumbX;
         }
 
-        var headOpacity = ProgressFill.Width > 0.5 ? Math.Clamp(_progressHover.Current, 0, 1) : 0;
-        if (Math.Abs(ProgressHeadGlow.Opacity - headOpacity) > 0.001)
-            ProgressHeadGlow.Opacity = headOpacity;
+        ApplyProgressDecorations();
+    }
+
+    private void ApplyProgressDecorations()
+    {
+        var media = _activity?.HasTransportControls == true;
+        var hasProgress = media && _activity?.Progress is { } value && double.IsFinite(value);
+        var canSeek = hasProgress && _activity?.CanSeek == true;
+        var hover = canSeek ? Math.Clamp(_progressHover.Current, 0, 1) : 0;
+
+        var scaleY = canSeek ? 1 + (ProgressTrackHoverGain * hover) : 1;
+        if (Math.Abs(ProgressTrackScale.ScaleY - scaleY) > 0.001)
+            ProgressTrackScale.ScaleY = scaleY;
+
+        // 滑块等比缩放全部走 RenderTransform，零布局开销
+        var size = canSeek ? Math.Max(0, _progressThumb.Current) : 0;
+        if (Math.Abs(ProgressThumbScale.ScaleX - size) > 0.001)
+            ProgressThumbScale.ScaleX = ProgressThumbScale.ScaleY = size;
+
+        // 真实总时长存在时才展示时间，所有文本与 Visibility 均做整秒/状态脏检查
+        var duration = _activity?.ProgressDuration;
+        var hasTime = hasProgress && duration is { Ticks: > 0 };
+        if (hasTime != _lastHasTime)
+        {
+            _lastHasTime = hasTime;
+            MediaTimeRow.Visibility = hasTime ? Visibility.Visible : Visibility.Collapsed;
+            if (!hasTime)
+            {
+                _lastElapsedSeconds = -1;
+                _lastRemainingSeconds = -1;
+                _lastTipSeconds = -1;
+            }
+        }
+
+        var tipOpacity = hasTime && canSeek ? hover : 0;
+        if (Math.Abs(ProgressTip.Opacity - tipOpacity) > 0.001)
+            ProgressTip.Opacity = tipOpacity;
+
+        var tipScale = 0.9 + (0.1 * tipOpacity);
+        if (Math.Abs(ProgressTipScale.ScaleX - tipScale) > 0.001)
+            ProgressTipScale.ScaleX = ProgressTipScale.ScaleY = tipScale;
+
+        var tipY = -8.5 - (2.5 * tipOpacity);
+        if (Math.Abs(ProgressTipShift.Y - tipY) > 0.05)
+            ProgressTipShift.Y = tipY;
+
+        if (!hasTime) return;
+
+        var totalSeconds = Math.Max(1, (int)Math.Round(duration!.Value.TotalSeconds));
+        var shownFraction = Math.Clamp(_seeking ? _seekFraction : _progressDisplay.Current, 0, 1);
+        var elapsedSec = Math.Clamp((int)Math.Round(shownFraction * totalSeconds), 0, totalSeconds);
+        var remainingSec = Math.Max(0, totalSeconds - elapsedSec);
+
+        if (elapsedSec != _lastElapsedSeconds)
+        {
+            _lastElapsedSeconds = elapsedSec;
+            MediaElapsedText.Text = FormatProgressTime(elapsedSec);
+        }
+
+        if (remainingSec != _lastRemainingSeconds)
+        {
+            _lastRemainingSeconds = remainingSec;
+            MediaRemainingText.Text = "-" + FormatProgressTime(remainingSec);
+        }
+
+        if (tipOpacity <= 0.001) return;
+
+        var pointer = Math.Clamp(_seeking ? _seekFraction : _progressHoverFraction, 0, 1);
+        var tipSec = Math.Clamp((int)Math.Round(pointer * totalSeconds), 0, totalSeconds);
+        if (tipSec != _lastTipSeconds)
+        {
+            _lastTipSeconds = tipSec;
+            ProgressTipText.Text = FormatProgressTime(tipSec);
+        }
+
+        UpdateProgressTipPosition();
+    }
+
+    private void UpdateProgressTipPosition()
+    {
+        if (ProgressTip.Opacity <= 0.001) return;
+
+        var track = ProgressTrack.ActualWidth;
+        if (track <= 0) return;
+
+        var pointer = Math.Clamp(_seeking ? _seekFraction : _progressHoverFraction, 0, 1);
+        var tipWidth = ProgressTip.ActualWidth > 0
+            ? ProgressTip.ActualWidth
+            : ProgressTip.DesiredSize.Width > 0 ? ProgressTip.DesiredSize.Width : 36;
+        var tipX = Math.Clamp((track * pointer) - (tipWidth / 2), 0, Math.Max(0, track - tipWidth));
+        if (Math.Abs(ProgressTipShift.X - tipX) > 0.05)
+            ProgressTipShift.X = tipX;
+    }
+
+    private static string FormatProgressTime(int totalSeconds)
+    {
+        var clamped = Math.Max(0, totalSeconds);
+        var hours = clamped / 3600;
+        var minutes = (clamped % 3600) / 60;
+        var seconds = clamped % 60;
+        return hours > 0
+            ? $"{hours}:{minutes:00}:{seconds:00}"
+            : $"{minutes}:{seconds:00}";
     }
 
     private void RefreshProgress()
@@ -1414,8 +1652,8 @@ public partial class IslandWindow : Window
             _progressAnimatingSeek = false;
             _progressDisplay.SnapTo(0);
             ProgressFill.Width = 0;
-            ProgressGlow.Width = 0;
-            ProgressHeadGlow.Opacity = 0;
+            ProgressThumbShift.X = -6;
+            ApplyProgressDecorations();
         }
         else
         {
@@ -1482,23 +1720,13 @@ public partial class IslandWindow : Window
 
     private void WireProgressSeekInteractions()
     {
-        ProgressHitTarget.MouseEnter += (_, _) =>
+        ProgressHitTarget.MouseEnter += (_, e) =>
         {
             if (!IsProgressSeekable) return;
-            _progressHovering = true;
-            _progressHover.SetTarget(1.0);
-            HookRender();
+            SetProgressHoverState(true, ComputeProgressFraction(e.GetPosition(ProgressTrack).X, ProgressTrack.ActualWidth));
         };
 
-        ProgressHitTarget.MouseLeave += (_, _) =>
-        {
-            _progressHovering = false;
-            if (!_seeking)
-            {
-                _progressHover.SetTarget(0.0);
-                if (!_progressHover.IsAtRest) HookRender();
-            }
-        };
+        ProgressHitTarget.MouseLeave += (_, _) => SetProgressHoverState(false, _progressHoverFraction);
 
         ProgressHitTarget.MouseLeftButtonDown += (_, e) =>
         {
@@ -1511,8 +1739,16 @@ public partial class IslandWindow : Window
 
         ProgressHitTarget.MouseMove += (_, e) =>
         {
-            if (!_seeking) return;
-            UpdateSeekAt(ComputeProgressFraction(e.GetPosition(ProgressTrack).X, ProgressTrack.ActualWidth));
+            var fraction = ComputeProgressFraction(e.GetPosition(ProgressTrack).X, ProgressTrack.ActualWidth);
+            _progressHoverFraction = fraction;
+            if (_seeking)
+            {
+                UpdateSeekAt(fraction);
+            }
+            else if (_progressHovering)
+            {
+                ApplyProgressDecorations();
+            }
         };
 
         ProgressHitTarget.MouseLeftButtonUp += (_, e) =>
@@ -1536,6 +1772,22 @@ public partial class IslandWindow : Window
         };
     }
 
+    internal void SetProgressHoverState(bool hovering, double fraction)
+    {
+        if (hovering && !IsProgressSeekable) return;
+
+        if (double.IsFinite(fraction))
+            _progressHoverFraction = Math.Clamp(fraction, 0, 1);
+
+        _progressHovering = hovering;
+        if (hovering || !_seeking)
+            _progressHover.SetTarget(hovering ? 1.0 : 0.0);
+
+        UpdateProgressThumbTarget();
+        ApplyProgressDecorations();
+        if (!IsProgressSpringsAtRest) HookRender();
+    }
+
     internal bool BeginSeekAt(double fraction)
     {
         if (!IsProgressSeekable || double.IsNaN(fraction) || double.IsInfinity(fraction)) return false;
@@ -1544,12 +1796,15 @@ public partial class IslandWindow : Window
         _seekStartFraction = clamped;
         _seekDragged = false;
         _seekFraction = clamped;
+        _progressHoverFraction = clamped;
         _seeking = true;
         _progressAnimatingSeek = true;
         _collapseTimer.Stop();
         _progressHover.SetTarget(1.0);
         _progressDisplay.Configure(ProgressClickStiffness, ProgressClickDamping);
         _progressDisplay.SetTarget(clamped);
+        UpdateProgressThumbTarget();
+        ApplyProgressDecorations();
         HookRender();
         return true;
     }
@@ -1560,6 +1815,7 @@ public partial class IslandWindow : Window
 
         var clamped = Math.Clamp(fraction, 0, 1);
         _seekFraction = clamped;
+        _progressHoverFraction = clamped;
         if (!_seekDragged && Math.Abs(clamped - _seekStartFraction) >= ProgressDragThreshold)
         {
             _seekDragged = true;
@@ -1567,6 +1823,7 @@ public partial class IslandWindow : Window
         }
 
         _progressDisplay.SetTarget(clamped);
+        ApplyProgressDecorations();
         HookRender();
     }
 
@@ -1577,6 +1834,7 @@ public partial class IslandWindow : Window
         _seekFraction = double.IsNaN(fraction) || double.IsInfinity(fraction)
             ? _seekFraction
             : Math.Clamp(fraction, 0, 1);
+        _progressHoverFraction = _seekFraction;
 
         if (!_seekDragged && Math.Abs(_seekFraction - _seekStartFraction) >= ProgressDragThreshold)
         {
@@ -1599,7 +1857,9 @@ public partial class IslandWindow : Window
         InvokeSeek(_seekFraction);
 
         _progressHover.SetTarget(_progressHovering ? 1.0 : 0.0);
-        if (!_progressHover.IsAtRest) HookRender();
+        UpdateProgressThumbTarget();
+        ApplyProgressDecorations();
+        if (!IsProgressSpringsAtRest) HookRender();
 
         if (_expanded && !_hovering) _collapseTimer.Start();
         return true;
@@ -1613,9 +1873,11 @@ public partial class IslandWindow : Window
         _progressAnimatingSeek = false;
         _progressHovering = false;
         _progressHover.SetTarget(0.0);
+        UpdateProgressThumbTarget();
         if (ProgressHitTarget.IsMouseCaptured) ProgressHitTarget.ReleaseMouseCapture();
         if (wasActive) RefreshProgress();
-        if (!_progressHover.IsAtRest) HookRender();
+        else ApplyProgressDecorations();
+        if (!IsProgressSpringsAtRest) HookRender();
         if (resumeAutoCollapseIfNeeded && _expanded && !_hovering) _collapseTimer.Start();
     }
 
@@ -1707,6 +1969,31 @@ public partial class IslandWindow : Window
         return IslandVisualState.Pill;
     }
 
+    private static bool UsesTallMediaExpandedHeight(IslandActivity? activity) =>
+        activity is { HasTransportControls: true, Progress: not null };
+
+    private double MediaWindowHeight =>
+        Math.Ceiling(IslandLayout.Margin.Top + MediaExpandedHeight + (0.09 * (MediaExpandedHeight - DotHeight)) + 8);
+
+    /// <summary>
+    /// 按需调整分层窗口高度：常态（胶囊 / 灵动点 / 非音乐展开卡）保持 168，不增加每帧 DWM 拷贝面积；
+    /// 带进度条的音乐展开卡撑高到 206 以容纳 176px 卡片与入场过冲，收回后自动还原。
+    /// </summary>
+    private void SyncWindowHeight(bool allowShrink = true)
+    {
+        var desired = _toolbarOpen
+            ? ToolbarWindowHeight
+            : (ComputeState() == IslandVisualState.Expanded && UsesTallMediaExpandedHeight(_activity)
+                ? MediaWindowHeight
+                : _windowHeightIdle);
+
+        if (desired > Height + 0.5
+            || (allowShrink && desired < Height - 0.5 && _height.Current <= ExpandedHeight + 1))
+        {
+            Height = desired;
+        }
+    }
+
     private void ApplyState(bool animate)
     {
         var state = ComputeState();
@@ -1717,7 +2004,7 @@ public partial class IslandWindow : Window
         {
             case IslandVisualState.Expanded:
                 targetWidth = _expandedWidth;
-                targetHeight = ExpandedHeight;
+                targetHeight = UsesTallMediaExpandedHeight(_activity) ? MediaExpandedHeight : ExpandedHeight;
                 targetRadius = ExpandedRadius;
                 break;
 
@@ -1760,6 +2047,8 @@ public partial class IslandWindow : Window
         // 胶囊/卡片态留着它，四个圆角外那几片 alpha=1 的小三角就会吞掉点击。
         // 那两态的悬停由岛体自己的轮廓负责（IslandBody 已接 MouseEnter/Leave）。
         HoverZone.IsHitTestVisible = state == IslandVisualState.Dot;
+        UpdateProgressThumbTarget();
+        SyncWindowHeight(allowShrink: !animate);
 
         if (animate)
         {
@@ -1926,6 +2215,7 @@ public partial class IslandWindow : Window
         }
 
         ApplyVisuals();
+        if (!moving) SyncWindowHeight(allowShrink: true);
 
 #if DEBUG
         // 形变期的帧统计，快段与尾段分开记 —— 尾段是刻意的半帧率，
@@ -2183,15 +2473,7 @@ public partial class IslandWindow : Window
                 _progressAnimatingSeek = false;
         }
 
-        var hover = Math.Clamp(_progressHover.Current, 0, 1);
-        var scaleY = 1 + (0.8 * hover);
-        if (Math.Abs(ProgressTrackScale.ScaleY - scaleY) > 0.001)
-            ProgressTrackScale.ScaleY = scaleY;
-        if (Math.Abs(ProgressGlow.Opacity - hover) > 0.001)
-            ProgressGlow.Opacity = hover;
-        var headOpacity = ProgressFill.Width > 0.5 ? hover : 0;
-        if (Math.Abs(ProgressHeadGlow.Opacity - headOpacity) > 0.001)
-            ProgressHeadGlow.Opacity = headOpacity;
+        ApplyProgressDecorations();
 
 #if DEBUG
         UpdateDebugProbe(w, h, r);

@@ -426,9 +426,8 @@ public partial class IslandWindow
 
                 Toolbar.Visibility = Visibility.Collapsed;
 
-                // 收完立刻把窗口还原。多出来的那块是**每帧**都要推给 DWM 的
-                // 分层表面，不能因为"工具栏偶尔会用到"就一直占着
-                Height = _windowHeightIdle;
+                // 收完按当前状态还原窗口高度（音乐展开态仍保留 176px 所需余量，其余回到 168）
+                SyncWindowHeight(allowShrink: true);
             };
 
             Toolbar.BeginAnimation(OpacityProperty, fade);
@@ -494,7 +493,7 @@ public partial class IslandWindow
     /// </summary>
     private double ToolbarWindowHeight =>
         IslandLayout.Margin.Top
-        + ExpandedHeight + (0.09 * (ExpandedHeight - DotHeight))
+        + MediaExpandedHeight + (0.09 * (MediaExpandedHeight - DotHeight))
         + ToolbarOffsetY
         + Toolbar.Height
         + 6;   // 阴影外扩 2 + 描边余量
