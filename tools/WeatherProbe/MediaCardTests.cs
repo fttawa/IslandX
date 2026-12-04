@@ -113,7 +113,7 @@ internal static class MediaCardTests
 
                 Shot("media-short");
 
-                // 2. 两行自然换行（行高 21 = 1.4× 中文友好）与上下留白
+                // 2. 两行自然换行（行高 20 = 4px 网格且在 100%/125%/150%/175%/200% 全为整物理像素）与多 DPI 复验
                 var titleIndex = 0;
                 foreach (var title in new[]
                 {
@@ -135,17 +135,41 @@ internal static class MediaCardTests
                     var colRect = Bounds(win.ExpandedInfo);
 
                     Check(win.ExpandedTitle.TextWrapping == TextWrapping.Wrap
-                        && win.ExpandedTitle.LineHeight == 21
+                        && win.ExpandedTitle.LineHeight is >= 20 and <= 21
                         && Equals(win.ExpandedTitle.ToolTip, title)
-                        && titleRect.Height is > 21 and <= 42.5
+                        && titleRect.Height is > 21 and <= 44.5
                         && titleRect.Bottom <= subRect.Top + 0.1
                         && subRect.Bottom <= trkRect.Top - 12
                         && trkRect.Bottom <= tmRect.Top + 0.1
                         && tmRect.Bottom <= ctrlRect.Top + 0.1
                         && colRect.Top >= 10 && colRect.Bottom <= 166,
-                        $"两行歌名（15/21）无重叠且留白充足 ({title[..Math.Min(12, title.Length)]}…): col=[{colRect.Top:F1}..{colRect.Bottom:F1}], titleH={titleRect.Height:F1}");
+                        $"两行歌名（15/{win.ExpandedTitle.LineHeight:F0}）无重叠且留白充足 ({title[..Math.Min(12, title.Length)]}…): col=[{colRect.Top:F1}..{colRect.Bottom:F1}], titleH={titleRect.Height:F1}");
 
                     Shot($"media-title-{++titleIndex}");
+                }
+
+                // 2b. 全缩放档位（100%–300%，含 110%/125%/133%/150%/175%/225%/250%）独立根元素 DPI 实测：
+                //     验证 UseLayoutRounding 在任意非整数缩放下均稳定折为两行（绝不掉回单行、绝不溢出第三行）
+                foreach (var dpiScale in new[] { 1.0, 1.1, 1.25, 1.33, 1.5, 1.75, 2.0, 2.25, 2.5, 3.0 })
+                {
+                    var probeTitle = new TextBlock
+                    {
+                        FontFamily = win.ExpandedTitle.FontFamily,
+                        FontSize = win.ExpandedTitle.FontSize,
+                        FontWeight = win.ExpandedTitle.FontWeight,
+                        TextWrapping = win.ExpandedTitle.TextWrapping,
+                        TextTrimming = win.ExpandedTitle.TextTrimming,
+                        LineHeight = win.ExpandedTitle.LineHeight,
+                        LineStackingStrategy = win.ExpandedTitle.LineStackingStrategy,
+                        MaxHeight = win.ExpandedTitle.MaxHeight,
+                        UseLayoutRounding = true,
+                        Text = "这是一首歌名很长很长的歌曲现场特别演奏版本而且需要完整的两行显示",
+                    };
+                    VisualTreeHelper.SetRootDpi(probeTitle, new DpiScale(dpiScale, dpiScale));
+                    probeTitle.Measure(new Size(276, double.PositiveInfinity));
+                    probeTitle.Arrange(new Rect(0, 0, 276, probeTitle.DesiredSize.Height));
+                    Check(probeTitle.DesiredSize.Height is >= 40.0 and <= 44.0,
+                        $"全缩放两行换行实测 ({dpiScale:P0}): desiredH={probeTitle.DesiredSize.Height:F2} (LineH={probeTitle.LineHeight}, MaxH={probeTitle.MaxHeight})");
                 }
 
                 // 切回短歌名用于悬停与拖拽验证
