@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Globalization;
+using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
@@ -468,7 +469,7 @@ public partial class IslandWindow : Window
             WindowInterop.MakeOverlay(this);
             RegisterHotKeys();
         };
-        DpiChanged += (_, _) => Reposition();
+        DpiChanged += (_, _) => ScheduleReposition();
 
         WireInteractions();
     }
@@ -711,6 +712,12 @@ public partial class IslandWindow : Window
             return IntPtr.Zero;
         }
 
+        if (msg is NativeMethods.WM_DISPLAYCHANGE or NativeMethods.WM_DPICHANGED)
+        {
+            ScheduleReposition();
+            return IntPtr.Zero;
+        }
+
         if (msg != NativeMethods.WM_HOTKEY) return IntPtr.Zero;
 
 #if DEBUG
@@ -770,13 +777,61 @@ public partial class IslandWindow : Window
         base.OnClosed(e);
     }
 
-    private void OnDisplaySettingsChanged(object? sender, EventArgs e) => Reposition();
+    private bool _repositionQueued;
 
-    /// <summary>顶部居中。MVP 只锚定主显示器，多屏策略在 M5 补。</summary>
-    private void Reposition()
+    private void OnDisplaySettingsChanged(object? sender, EventArgs e) => ScheduleReposition();
+
+    /// <summary>合并旋转或 DPI 变更期间的连续重定位请求，待 WPF 完成当前帧布局后统一居中。</summary>
+    private void ScheduleReposition()
     {
-        Left = (SystemParameters.PrimaryScreenWidth - Width) / 2;
-        Top = 0;
+        if (_isClosed || _repositionQueued) return;
+        _repositionQueued = true;
+        Dispatcher.BeginInvoke(DispatcherPriority.Loaded, () =>
+        {
+            _repositionQueued = false;
+            if (!_isClosed) Reposition();
+        });
+    }
+
+    /// <summary>
+    /// 基于所在显示器真实物理宽度与 PerMonitorV2 DPI 计算水平居中，始终保持 <c>Top = 0</c>。
+    /// 避免屏幕旋转或 DPI 缩放变化后 <see cref="SystemParameters.PrimaryScreenWidth"/> 陈旧导致偏心。
+    /// </summary>
+    internal void Reposition()
+    {
+        var winWidth = double.IsFinite(Width) && Width > 0 ? Width : 640;
+        var targetLeft = ComputeCenteredLeft(winWidth);
+
+        if (!double.IsFinite(Left) || Math.Abs(Left - targetLeft) > 0.5)
+            Left = targetLeft;
+
+        if (!double.IsFinite(Top) || Math.Abs(Top) > 0.5)
+            Top = 0;
+    }
+
+    private double ComputeCenteredLeft(double windowWidthDip)
+    {
+        var hwnd = new WindowInteropHelper(this).Handle;
+        if (hwnd != IntPtr.Zero)
+        {
+            var hMonitor = NativeMethods.MonitorFromWindow(hwnd, NativeMethods.MONITOR_DEFAULTTOPRIMARY);
+            if (hMonitor != IntPtr.Zero)
+            {
+                var info = new NativeMethods.MONITORINFO
+                {
+                    cbSize = Marshal.SizeOf<NativeMethods.MONITORINFO>(),
+                };
+                if (NativeMethods.GetMonitorInfo(hMonitor, ref info))
+                {
+                    var winDpi = NativeMethods.GetDpiForWindow(hwnd);
+                    var scaleX = winDpi > 0 ? winDpi / 96.0 : VisualTreeHelper.GetDpi(this).DpiScaleX;
+                    return WindowCentering.CalculateCenteredLeft(
+                        info.rcMonitor.Left, info.rcMonitor.Right, windowWidthDip, scaleX);
+                }
+            }
+        }
+
+        return (SystemParameters.PrimaryScreenWidth - windowWidthDip) / 2;
     }
 
     private void RunGuards()
@@ -788,6 +843,7 @@ public partial class IslandWindow : Window
         }
 
         if (Visibility != Visibility.Visible) Visibility = Visibility.Visible;
+        Reposition();
         WindowInterop.ReassertTopmost(this);
     }
 
