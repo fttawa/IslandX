@@ -331,6 +331,12 @@ M0–M5 的主体、M4 的 Split、M7 的打包都已落地。剩下的按价值
 
 Phira 联动是**单方面**的：只读它的本地存档，游戏那边不做任何改动，也不装插件。
 
+## 衍生版本
+
+- [**Shima 島**](https://github.com/Miruku-H/Shima)（by [Miruku-H](https://github.com/Miruku-H)）——
+  基于本项目演进的个人版本，补完了 M5，加入 Antigravity 额度、中英双语与深浅自适应等。
+  本仓库的 #1–#8 多数来自这位作者。
+
 ## 许可
 
 [MIT](LICENSE) © 2026 fttawa
