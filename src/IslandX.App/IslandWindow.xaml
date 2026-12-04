@@ -83,9 +83,13 @@
             <!-- 岛体。尺寸恒定，形变只体现在 IslandShape 的几何上。
                  用自绘元素而非 Path：Path 换 Data 会触发 InvalidateMeasure，
                  见 Rendering/IslandShape.cs。 -->
+            <!-- VerticalAlignment 必须是 Top：画布高 176，比常态窗口留给它的 162 高，
+                 居中会让画布向上溢出 7 DIP，岛体就贴到屏幕顶边了；窗口为音乐卡撑高到
+                 206 后又会变成向下偏 12，展开时整个岛会跳一下。LayoutShift 的偏移
+                 按"画布顶边在 0"计算，只有顶对齐才成立 -->
             <Grid x:Name="IslandBody"
                   HorizontalAlignment="Center"
-                  VerticalAlignment="Center"
+                  VerticalAlignment="Top"
                   Cursor="Hand">
 
                 <r:IslandShape x:Name="BodyShape"/>
