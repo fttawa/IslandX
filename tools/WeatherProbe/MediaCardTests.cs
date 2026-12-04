@@ -13,7 +13,7 @@ internal static class MediaCardTests
 {
     public static bool Run(string? screenshotDirectory = null)
     {
-        Console.WriteLine("=== 音乐展开卡自检（左大封面双栏 / 两行标题 / 弹性进度条 / 防遮挡 / 零回归）===");
+        Console.WriteLine("=== 音乐展开卡自检（MD3/HIG 数值对齐 · 左大封面双栏 · 两行标题 · 精简进度反馈 · 零回归）===");
         var result = WpfTestHost.Run(() =>
         {
             var win = new IslandWindow();
@@ -43,8 +43,8 @@ internal static class MediaCardTests
                 win.ToggleExpanded();
                 WpfTestHost.PumpUntil(() => !win.IsRenderHooked, 2500);
 
-                win.IslandBody.Measure(new Size(560, 140));
-                win.IslandBody.Arrange(new Rect(0, 0, 560, 140));
+                win.IslandBody.Measure(new Size(560, 176));
+                win.IslandBody.Arrange(new Rect(0, 0, 560, 176));
                 win.IslandBody.UpdateLayout();
 
                 var failures = new List<string>();
@@ -61,7 +61,7 @@ internal static class MediaCardTests
                 {
                     if (screenshotDirectory is null) return;
                     Directory.CreateDirectory(screenshotDirectory);
-                    var bitmap = new RenderTargetBitmap(1120, 280, 192, 192, PixelFormats.Pbgra32);
+                    var bitmap = new RenderTargetBitmap(1120, 352, 192, 192, PixelFormats.Pbgra32);
                     bitmap.Render(win.IslandBody);
                     var png = new PngBitmapEncoder();
                     png.Frames.Add(BitmapFrame.Create(bitmap));
@@ -69,30 +69,51 @@ internal static class MediaCardTests
                     png.Save(file);
                 }
 
-                // 1. 左侧 88×88 大封面双栏与静态树
+                // 1. 左侧 88×88 大封面 + 右栏 MD3/HIG 规范（40px 命中 / 34px 按钮 / 16px 图标 / ≥11pt 时间 / #4DFFFFFF 轨道）
                 var artBounds = Bounds(win.ExpandedArt);
                 var infoBounds = Bounds(win.ExpandedInfo);
+                var trackBounds = Bounds(win.ProgressTrack);
+                var timeBounds = Bounds(win.MediaTimeRow);
+                var btnBounds = Bounds(win.TransportPanel);
                 var initialInfoParent = win.ExpandedInfo.Parent;
                 var initialProgressParent = win.ProgressHitTarget.Parent;
 
+                var playCircle = (Border)win.PlayButton.Child;
+                var trackBrush = (SolidColorBrush)win.ProgressTrack.Background;
+
                 Check(win.ExpandedArt.Width == 88 && win.ExpandedArt.Height == 88
-                    && artBounds.Top >= 25.5 && artBounds.Bottom <= 114.5
                     && artBounds.Right <= infoBounds.Left - 15.5,
-                    $"左侧 88×88 大封面居中且与右栏保持 16px 间距 (art={artBounds}, info={infoBounds})");
+                    $"左侧 88×88 大封面与右栏保持 16px 间距 (art={artBounds}, info={infoBounds})");
+
+                Check(win.PlayButton.ActualWidth >= 40 && win.PlayButton.ActualHeight >= 40
+                    && playCircle.Width == 34 && playCircle.Height == 34
+                    && win.PlayPauseGlyph.FontSize >= 16,
+                    $"按钮保持 34px 视觉 + ≥40px 点击热区 + ≥16px 图标 (hit={win.PlayButton.ActualWidth}x{win.PlayButton.ActualHeight}, circle={playCircle.Width}, glyph={win.PlayPauseGlyph.FontSize})");
+
+                Check(win.MediaElapsedText.FontSize >= 11
+                    && win.MediaRemainingText.FontSize >= 11
+                    && win.ProgressTipText.FontSize >= 11
+                    && trackBrush.Color == Color.FromArgb(0x4D, 0xFF, 0xFF, 0xFF),
+                    $"时间/气泡字号 ≥11pt 且未播放轨道高对比 #4DFFFFFF (time={win.MediaElapsedText.FontSize}, tip={win.ProgressTipText.FontSize}, track={trackBrush.Color})");
+
+                Check(trackBounds.Bottom <= timeBounds.Top + 0.1
+                    && timeBounds.Bottom <= btnBounds.Top + 0.1
+                    && Math.Abs((btnBounds.Left + btnBounds.Right) / 2 - (trackBounds.Left + trackBounds.Right) / 2) <= 1.0,
+                    $"时间行位于进度条正下方、按钮独立成行居中 (trackB={trackBounds.Bottom:F1}, time=[{timeBounds.Top:F1}..{timeBounds.Bottom:F1}], btnT={btnBounds.Top:F1})");
 
                 Check(win.ExpandedContent.Width is >= 420 and <= 480
-                    && win.ProgressTrack.ActualWidth >= 270,
-                    $"音乐卡片自适应宽度合理且进度条铺满右栏 (cardW={win.ExpandedContent.Width}, trackW={win.ProgressTrack.ActualWidth:F1})");
+                    && win.ProgressTrack.ActualWidth >= 270
+                    && win.Height >= 200,
+                    $"音乐卡片自适应宽且按需撑高窗口容纳 176px 卡片与过冲 (cardW={win.ExpandedContent.Width}, trackW={win.ProgressTrack.ActualWidth:F1}, winH={win.Height})");
 
-                Check(Math.Abs((win.ProgressFill.Width / win.ProgressTrack.ActualWidth) - (84.0 / 228)) < 0.002,
-                    "首帧布局立即画出真实进度比例");
-
-                Check(win.MediaElapsedText.Text == "1:24" && win.MediaRemainingText.Text == "-2:24",
-                    $"真实总时长换算已播/剩余时间准确 ({win.MediaElapsedText.Text} / {win.MediaRemainingText.Text})");
+                Check(Math.Abs((win.ProgressFill.Width / win.ProgressTrack.ActualWidth) - (84.0 / 228)) < 0.002
+                    && win.MediaElapsedText.Text == "1:24"
+                    && win.MediaRemainingText.Text == "-2:24",
+                    $"首帧进度与真实已播/剩余时间精确 ({win.MediaElapsedText.Text} / {win.MediaRemainingText.Text})");
 
                 Shot("media-short");
 
-                // 2. 两行自然换行（英文长标题 / 中文长标题 / 240 个连续宽字符）与上下呼吸留白
+                // 2. 两行自然换行（行高 21 = 1.4× 中文友好）与上下留白
                 var titleIndex = 0;
                 foreach (var title in new[]
                 {
@@ -108,31 +129,32 @@ internal static class MediaCardTests
 
                     var titleRect = Bounds(win.ExpandedTitle);
                     var subRect = Bounds(win.ExpandedSubtitle);
-                    var trackRect = Bounds(win.ProgressTrack);
-                    var ctrlRect = Bounds(win.MediaControlsRow);
+                    var trkRect = Bounds(win.ProgressTrack);
+                    var tmRect = Bounds(win.MediaTimeRow);
+                    var ctrlRect = Bounds(win.TransportPanel);
                     var colRect = Bounds(win.ExpandedInfo);
-                    var leftArt = Bounds(win.ExpandedArt);
 
                     Check(win.ExpandedTitle.TextWrapping == TextWrapping.Wrap
+                        && win.ExpandedTitle.LineHeight == 21
                         && Equals(win.ExpandedTitle.ToolTip, title)
-                        && titleRect.Height is > 19 and <= 36.5
+                        && titleRect.Height is > 21 and <= 42.5
                         && titleRect.Bottom <= subRect.Top + 0.1
-                        && subRect.Bottom <= trackRect.Top - 10
-                        && trackRect.Bottom <= ctrlRect.Top - 5
-                        && colRect.Top >= 10 && colRect.Bottom <= 130
-                        && leftArt.Width == 88 && leftArt.Right <= colRect.Left - 15.5,
-                        $"两行歌名无重叠且留白充足 ({title[..Math.Min(12, title.Length)]}…): col=[{colRect.Top:F1}..{colRect.Bottom:F1}], titleH={titleRect.Height:F1}");
+                        && subRect.Bottom <= trkRect.Top - 12
+                        && trkRect.Bottom <= tmRect.Top + 0.1
+                        && tmRect.Bottom <= ctrlRect.Top + 0.1
+                        && colRect.Top >= 10 && colRect.Bottom <= 166,
+                        $"两行歌名（15/21）无重叠且留白充足 ({title[..Math.Min(12, title.Length)]}…): col=[{colRect.Top:F1}..{colRect.Bottom:F1}], titleH={titleRect.Height:F1}");
 
                     Shot($"media-title-{++titleIndex}");
                 }
 
-                // 切回短歌名用于纯悬停与拖拽几何验证（带较长歌手名专门检验防遮挡）
+                // 切回短歌名用于悬停与拖拽验证
                 scheduler.Pin("media", card);
                 WpfTestHost.PumpUntil(() => win.ExpandedTitle.Text == card.Title, 1500);
                 WpfTestHost.PumpUntil(() => !win.IsRenderHooked, 2500);
                 win.IslandBody.UpdateLayout();
 
-                // 3. 纯悬停态：ghost 预览、滑块弹至 1×、柔光淡入、悬停时间提示不遮挡歌手且不改动已播时间
+                // 3. 纯悬停态：精简反馈（仅加粗 4→7px + 12px 圆滑块 + 11pt 时间气泡），气泡与歌手/滑块零重叠
                 win.SetProgressHoverState(true, 0.72);
                 WpfTestHost.PumpUntil(() => !win.IsRenderHooked && win.IsProgressSpringsAtRest, 2000);
                 win.IslandBody.UpdateLayout();
@@ -140,40 +162,32 @@ internal static class MediaCardTests
                 var hoverSubBounds = Bounds(win.ExpandedSubtitle);
                 var hoverTipBounds = Bounds(win.ProgressTip);
                 var hoverTrackBounds = Bounds(win.ProgressTrack);
-                var hoverThumbBounds = Bounds(win.ProgressThumb);
                 var hoverTrackCenterY = (hoverTrackBounds.Top + hoverTrackBounds.Bottom) / 2;
                 var hoverThumbHalfH = (win.ProgressThumb.Height * win.ProgressThumbScale.ScaleY) / 2;
-                var hoverThumbTopY = hoverTrackCenterY - hoverThumbHalfH;
 
-                Check(win.ProgressGhost.Opacity > 0.95
-                    && Math.Abs((win.ProgressGhost.Width / win.ProgressTrack.ActualWidth) - 0.72) < 0.01
-                    && win.ProgressGlowOpacity > 0.95
-                    && win.ProgressTrackScale.ScaleY > 1.55
+                Check(win.ProgressTrackScale.ScaleY > 1.70
                     && win.ProgressThumbScale.ScaleX is > 0.95 and < 1.05
+                    && Math.Abs(win.ProgressThumbScale.ScaleX - win.ProgressThumbScale.ScaleY) < 0.001
                     && win.ProgressTipText.Text == "2:44"
                     && win.MediaElapsedText.Text == "1:24",
-                    $"纯悬停态 ghost/柔光/滑块/预览时间正常 (scaleY={win.ProgressTrackScale.ScaleY:F2}, thumb={win.ProgressThumbScale.ScaleX:F2}, tip={win.ProgressTipText.Text})");
+                    $"纯悬停态加粗 + 等比圆滑块 + 预览气泡正常 (scaleY={win.ProgressTrackScale.ScaleY:F2}, thumb={win.ProgressThumbScale.ScaleX:F2}, tip={win.ProgressTipText.Text})");
 
                 Check(hoverTipBounds.Top >= hoverSubBounds.Bottom - 0.1
-                    && hoverTipBounds.Bottom <= hoverThumbTopY + 0.5
+                    && hoverTipBounds.Bottom <= (hoverTrackCenterY - hoverThumbHalfH) + 0.5
                     && hoverTipBounds.Left >= hoverTrackBounds.Left - 0.1
                     && hoverTipBounds.Right <= hoverTrackBounds.Right + 0.1,
-                    $"悬停气泡与歌手行/滑块零重叠且不越界 (subB={hoverSubBounds.Bottom:F1}, tip=[{hoverTipBounds.Top:F1}..{hoverTipBounds.Bottom:F1}], thumbTop={hoverThumbTopY:F1})");
+                    $"悬停气泡与歌手行/滑块零重叠且不越界 (subB={hoverSubBounds.Bottom:F1}, tip=[{hoverTipBounds.Top:F1}..{hoverTipBounds.Bottom:F1}], thumbTop={hoverTrackCenterY - hoverThumbHalfH:F1})");
 
                 Shot("media-hover");
 
-                // 4. 主动拖拽态：按压放大 1.18×、速度拉伸克制（非大扁饼）、实时更新已播/剩余、气泡防遮挡
+                // 4. 拖拽态：等比按压放大 1.18×（无速度拉伸变形）、实时更新时间、气泡防遮挡
                 Check(win.BeginSeekAt(0.20), "开始拖拽 Seek");
                 win.UpdateSeekAt(0.75);
-                var peakAspect = 1.0;
+                var maxAnisotropy = 0.0;
                 WpfTestHost.PumpUntil(() =>
                 {
-                    if (win.ProgressThumbScale.ScaleY > 0.1)
-                    {
-                        var ratio = win.ProgressThumbScale.ScaleX / win.ProgressThumbScale.ScaleY;
-                        if (ratio > peakAspect) peakAspect = ratio;
-                    }
-
+                    var diff = Math.Abs(win.ProgressThumbScale.ScaleX - win.ProgressThumbScale.ScaleY);
+                    if (diff > maxAnisotropy) maxAnisotropy = diff;
                     return win.IsProgressSpringsAtRest && !win.IsRenderHooked;
                 }, 2000);
                 win.IslandBody.UpdateLayout();
@@ -181,22 +195,21 @@ internal static class MediaCardTests
                 var dragSubBounds = Bounds(win.ExpandedSubtitle);
                 var dragTipBounds = Bounds(win.ProgressTip);
                 var dragTrackBounds = Bounds(win.ProgressTrack);
-                var dragCtrlBounds = Bounds(win.MediaControlsRow);
+                var dragTimeBounds = Bounds(win.MediaTimeRow);
                 var dragTrackCenterY = (dragTrackBounds.Top + dragTrackBounds.Bottom) / 2;
                 var dragThumbHalfH = (win.ProgressThumb.Height * win.ProgressThumbScale.ScaleY) / 2;
 
-                Check(peakAspect <= 1.65
+                Check(maxAnisotropy < 0.001
                     && win.ProgressThumbScale.ScaleX is > 1.15 and < 1.25
-                    && win.ProgressGhost.Opacity < 0.01
                     && win.MediaElapsedText.Text == "2:51"
                     && win.MediaRemainingText.Text == "-0:57"
                     && win.ProgressTipText.Text == "2:51",
-                    $"拖拽按压滑块克制拉伸且实时更新时间 (peakAspect={peakAspect:F2}, thumbX={win.ProgressThumbScale.ScaleX:F2}, {win.MediaElapsedText.Text}/{win.MediaRemainingText.Text})");
+                    $"拖拽滑块保持纯圆等比放大 1.18× 且实时更新时间 (aniso={maxAnisotropy:F4}, thumb={win.ProgressThumbScale.ScaleX:F2}, {win.MediaElapsedText.Text}/{win.MediaRemainingText.Text})");
 
                 Check(dragTipBounds.Top >= dragSubBounds.Bottom - 0.1
                     && dragTipBounds.Bottom <= (dragTrackCenterY - dragThumbHalfH) + 0.5
-                    && (dragTrackCenterY + dragThumbHalfH) <= dragCtrlBounds.Top + 0.1,
-                    $"拖拽态气泡、滑块与歌手/按钮行零重叠 (subB={dragSubBounds.Bottom:F1}, tip=[{dragTipBounds.Top:F1}..{dragTipBounds.Bottom:F1}], thumb=[{dragTrackCenterY - dragThumbHalfH:F1}..{dragTrackCenterY + dragThumbHalfH:F1}], ctrlT={dragCtrlBounds.Top:F1})");
+                    && (dragTrackCenterY + dragThumbHalfH) <= dragTimeBounds.Top + 1.5,
+                    $"拖拽态气泡、滑块与歌手/时间行零重叠 (subB={dragSubBounds.Bottom:F1}, tip=[{dragTipBounds.Top:F1}..{dragTipBounds.Bottom:F1}], thumb=[{dragTrackCenterY - dragThumbHalfH:F1}..{dragTrackCenterY + dragThumbHalfH:F1}], timeT={dragTimeBounds.Top:F1})");
 
                 Shot("media-drag");
 
@@ -211,16 +224,16 @@ internal static class MediaCardTests
                     WpfTestHost.PumpUntil(() => Math.Abs(win.ProgressDisplayCurrent - fraction) < 0.001, 1500);
                     win.IslandBody.UpdateLayout();
                     var tipRect = Bounds(win.ProgressTip);
-                    var trackRect = Bounds(win.ProgressTrack);
+                    var trkRect = Bounds(win.ProgressTrack);
                     Check(win.ProgressFill.Width >= 0 && win.ProgressFill.Width <= win.ProgressTrack.ActualWidth
-                        && tipRect.Left >= trackRect.Left - 0.1
-                        && tipRect.Right <= trackRect.Right + 0.1
+                        && tipRect.Left >= trkRect.Left - 0.1
+                        && tipRect.Right <= trkRect.Right + 0.1
                         && win.MediaElapsedText.Text == expectedElapsed
                         && win.MediaRemainingText.Text == expectedRem,
-                        $"端点 {fraction:P0} 填充与气泡均不出界且时间精确 ({win.MediaElapsedText.Text} / {win.MediaRemainingText.Text})");
+                        $"端点 {fraction:P0} 填充与气泡不出界且时间精确 ({win.MediaElapsedText.Text} / {win.MediaRemainingText.Text})");
                 }
 
-                // 5. 动画期零每帧布局验证（悬停退场滑块缩回阶段纯走 RenderTransform）
+                // 5. 悬停退场动画全程零布局 + 收起自动还原窗口高度至 168 且 0 CPU
                 win.CommitSeekAt(0.5);
                 WpfTestHost.PumpUntil(() => !win.IsRenderHooked && win.IsProgressSpringsAtRest, 2500);
                 win.SetProgressHoverState(false, 0.5);
@@ -236,19 +249,18 @@ internal static class MediaCardTests
                     win.ExpandedLayout.LayoutUpdated -= onLayout;
                 }
 
-                // 离开悬停仅允许至多 1 次清空 ghost 宽度的布局更新，绝不逐帧触发布局
-                Check(layoutPasses <= 2 && win.IsProgressSpringsAtRest && !win.IsRenderHooked,
-                    $"悬停退场动画零逐帧布局且停稳摘除渲染循环 (layoutPasses={layoutPasses})");
+                Check(layoutPasses == 0 && win.IsProgressSpringsAtRest && !win.IsRenderHooked,
+                    $"悬停退场动画严格零布局更新且停稳摘除渲染循环 (layoutPasses={layoutPasses})");
 
-                // 收起取消并彻底停稳
                 win.BeginSeekAt(0.8);
                 win.Collapse();
                 WpfTestHost.PumpUntil(() => !win.IsRenderHooked, 2500);
                 Check(!win.IsSeeking && win.IsProgressSpringsAtRest && !win.IsRenderHooked
-                    && win.ProgressThumbScale.ScaleX < 0.001,
-                    "收起立即取消拖拽且所有弹簧归零停渲染");
+                    && win.ProgressThumbScale.ScaleX < 0.001
+                    && Math.Abs(win.Height - 168) < 0.1,
+                    $"收起取消拖拽、弹簧归零停渲染且窗口高度还原至 168 (winH={win.Height})");
 
-                // 6. 超过一小时曲目时间格式化、未知时长、只读媒体与无进度条降级
+                // 6. 超一小时、未知时长、只读媒体、无进度条降级
                 scheduler.Pin("media", card with { Progress = 1.0, ProgressDuration = TimeSpan.FromSeconds(4502) });
                 win.ToggleExpanded();
                 WpfTestHost.PumpUntil(() => win.MediaElapsedText.Text == "1:15:02" && !win.IsRenderHooked, 2500);
@@ -256,9 +268,9 @@ internal static class MediaCardTests
                     "超一小时音频自动切换 H:MM:SS 格式");
 
                 scheduler.Pin("media", card with { ProgressDuration = null });
-                WpfTestHost.PumpUntil(() => win.MediaElapsedText.Visibility == Visibility.Collapsed, 1500);
-                Check(win.MediaElapsedText.Visibility == Visibility.Collapsed && win.ProgressTip.Opacity == 0,
-                    "未知时长隐藏时间栏与气泡，绝不编造时间");
+                WpfTestHost.PumpUntil(() => win.MediaTimeRow.Visibility == Visibility.Collapsed, 1500);
+                Check(win.MediaTimeRow.Visibility == Visibility.Collapsed && win.ProgressTip.Opacity == 0,
+                    "未知时长隐藏时间行与气泡，绝不编造时间");
 
                 scheduler.Pin("media", card with { CanSeek = false });
                 WpfTestHost.PumpUntil(() => !win.IsProgressSeekable, 1500);
@@ -270,11 +282,12 @@ internal static class MediaCardTests
                 win.IslandBody.UpdateLayout();
                 Check(win.ProgressHitTarget.Visibility == Visibility.Collapsed
                     && win.ProgressFill.Width == 0
-                    && win.TransportPanel.HorizontalAlignment == HorizontalAlignment.Left,
-                    "无进度条媒体隐藏轨道、清空残留填充且按钮回归左对齐");
+                    && win.TransportPanel.HorizontalAlignment == HorizontalAlignment.Left
+                    && Math.Abs(win.Height - 168) < 0.1,
+                    $"无进度条媒体隐藏轨道、按钮左对齐且恢复 140 卡高/168 窗高 (winH={win.Height})");
                 Shot("media-no-progress");
 
-                // 7. 非音乐卡零回归 + 验证全程无动态拆装可视树
+                // 7. 非音乐卡零回归 + 全程零拆树
                 scheduler.Pin("clock", new IslandActivity
                 {
                     Id = "clock:now",
@@ -292,10 +305,12 @@ internal static class MediaCardTests
                     && win.ExpandedTitle.TextWrapping == TextWrapping.NoWrap
                     && win.ExpandedArt.Width == 88 && win.ExpandedArt.Height == 88
                     && win.ProgressTrack.Height == 3
-                    && win.MediaControlsRow.Visibility == Visibility.Collapsed
+                    && win.MediaTimeRow.Visibility == Visibility.Collapsed
+                    && win.TransportPanel.Visibility == Visibility.Collapsed
+                    && Math.Abs(win.Height - 168) < 0.1
                     && ReferenceEquals(win.ExpandedInfo.Parent, initialInfoParent)
                     && ReferenceEquals(win.ProgressHitTarget.Parent, initialProgressParent),
-                    "非音乐卡保持原版布局零回归且全程未拆装可视树");
+                    "非音乐卡保持 140px 原版布局零回归且全程未拆装可视树");
                 Shot("clock-regression");
 
                 return (failures.Count == 0, string.Join("; ", failures));

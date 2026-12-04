@@ -18,23 +18,32 @@
     <Window.Resources>
         <!-- IconFont / UiFont 已移到 App.xaml（设置窗口也要用），这里不再重复定义 -->
 
-        <!-- 媒体传输控件按钮：圆形，悬停提亮 -->
+        <!-- 媒体传输控件按钮：40×40 点击热区 + 34×34 圆形视觉 + 16px 图标（对齐 MD3 / iOS HIG） -->
         <Style x:Key="TransportButton" TargetType="Border">
-            <Setter Property="Width" Value="30"/>
-            <Setter Property="Height" Value="30"/>
-            <Setter Property="CornerRadius" Value="15"/>
-            <Setter Property="Background" Value="#14FFFFFF"/>
+            <Setter Property="Width" Value="40"/>
+            <Setter Property="Height" Value="40"/>
+            <Setter Property="Background" Value="Transparent"/>
             <Setter Property="Cursor" Value="Hand"/>
+        </Style>
+
+        <Style x:Key="TransportCircle" TargetType="Border">
+            <Setter Property="Width" Value="34"/>
+            <Setter Property="Height" Value="34"/>
+            <Setter Property="CornerRadius" Value="17"/>
+            <Setter Property="Background" Value="#14FFFFFF"/>
+            <Setter Property="HorizontalAlignment" Value="Center"/>
+            <Setter Property="VerticalAlignment" Value="Center"/>
+            <Setter Property="IsHitTestVisible" Value="False"/>
             <Style.Triggers>
-                <Trigger Property="IsMouseOver" Value="True">
+                <DataTrigger Binding="{Binding IsMouseOver, RelativeSource={RelativeSource AncestorType=Border}}" Value="True">
                     <Setter Property="Background" Value="#2EFFFFFF"/>
-                </Trigger>
+                </DataTrigger>
             </Style.Triggers>
         </Style>
 
         <Style x:Key="TransportGlyph" TargetType="TextBlock">
             <Setter Property="FontFamily" Value="{StaticResource IconFont}"/>
-            <Setter Property="FontSize" Value="13"/>
+            <Setter Property="FontSize" Value="16"/>
             <Setter Property="Foreground" Value="#F2FFFFFF"/>
             <Setter Property="HorizontalAlignment" Value="Center"/>
             <Setter Property="VerticalAlignment" Value="Center"/>
@@ -283,8 +292,8 @@
                                            TextTrimming="CharacterEllipsis"
                                            Margin="0,3,0,0"/>
 
-                                <!-- 进度条：音乐采用 20px 热区、4→6.4px 胶囊轨道、弹簧滑块与纯渐变柔光（无 BlurEffect）；
-                                     其他活动保留原 15px 命中带与 3px 只读条。 -->
+                                <!-- 进度条：音乐采用 20px 热区、4→7px 胶囊轨道、12px 弹簧滑块与 ≥11pt 时间气泡；
+                                     未播放轨道 #4DFFFFFF 保证 ≥3:1 对比度；其他活动保持 3px 只读条。 -->
                                 <Grid x:Name="ProgressHitTarget"
                                       Height="15"
                                       Background="Transparent"
@@ -294,27 +303,9 @@
                                     <Grid x:Name="ProgressVisualLayer"
                                           Height="15"
                                           VerticalAlignment="Center">
-                                        <Border x:Name="ProgressGlow"
-                                                Height="15"
-                                                CornerRadius="7.5"
-                                                HorizontalAlignment="Left"
-                                                VerticalAlignment="Center"
-                                                IsHitTestVisible="False"
-                                                Opacity="0"
-                                                Width="0">
-                                            <Border.Background>
-                                                <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
-                                                    <GradientStop Color="#00FFFFFF" Offset="0"/>
-                                                    <GradientStop Color="#20FFFFFF" Offset="0.28"/>
-                                                    <GradientStop Color="#4CFFFFFF" Offset="0.5"/>
-                                                    <GradientStop Color="#20FFFFFF" Offset="0.72"/>
-                                                    <GradientStop Color="#00FFFFFF" Offset="1"/>
-                                                </LinearGradientBrush>
-                                            </Border.Background>
-                                        </Border>
                                         <Border x:Name="ProgressTrack"
                                                 Height="3" CornerRadius="1.5"
-                                                Background="#24FFFFFF"
+                                                Background="#4DFFFFFF"
                                                 VerticalAlignment="Center"
                                                 HorizontalAlignment="Stretch"
                                                 RenderTransformOrigin="0.5,0.5">
@@ -322,39 +313,15 @@
                                                 <ScaleTransform x:Name="ProgressTrackScale" ScaleY="1"/>
                                             </Border.RenderTransform>
                                             <Grid x:Name="ProgressTrackInner">
-                                                <Border x:Name="ProgressGhost"
-                                                        CornerRadius="1.5"
-                                                        Background="#38FFFFFF"
-                                                        HorizontalAlignment="Left"
-                                                        Width="0"
-                                                        Opacity="0"/>
                                                 <Border x:Name="ProgressFill"
                                                         CornerRadius="1.5"
-                                                        Background="#E8FFFFFF"
+                                                        Background="#F2FFFFFF"
                                                         HorizontalAlignment="Left"
                                                         Width="0"/>
                                             </Grid>
                                         </Border>
-                                        <Ellipse x:Name="ProgressHeadGlow"
-                                                 Width="18"
-                                                 Height="15"
-                                                 HorizontalAlignment="Left"
-                                                 VerticalAlignment="Center"
-                                                 IsHitTestVisible="False"
-                                                 Opacity="0">
-                                            <Ellipse.RenderTransform>
-                                                <TranslateTransform x:Name="ProgressHeadGlowShift" X="-9"/>
-                                            </Ellipse.RenderTransform>
-                                            <Ellipse.Fill>
-                                                <RadialGradientBrush>
-                                                    <GradientStop Color="#54FFFFFF" Offset="0"/>
-                                                    <GradientStop Color="#1EFFFFFF" Offset="0.48"/>
-                                                    <GradientStop Color="#00FFFFFF" Offset="1"/>
-                                                </RadialGradientBrush>
-                                            </Ellipse.Fill>
-                                        </Ellipse>
                                         <Ellipse x:Name="ProgressThumb"
-                                                 Width="11" Height="11"
+                                                 Width="12" Height="12"
                                                  Fill="#FFF5F5F7"
                                                  HorizontalAlignment="Left"
                                                  VerticalAlignment="Center"
@@ -363,15 +330,15 @@
                                             <Ellipse.RenderTransform>
                                                 <TransformGroup>
                                                     <ScaleTransform x:Name="ProgressThumbScale" ScaleX="0" ScaleY="0"/>
-                                                    <TranslateTransform x:Name="ProgressThumbShift" X="-5.5"/>
+                                                    <TranslateTransform x:Name="ProgressThumbShift" X="-6"/>
                                                 </TransformGroup>
                                             </Ellipse.RenderTransform>
                                         </Ellipse>
                                     </Grid>
                                     <Border x:Name="ProgressTip"
                                             Background="#F2F5F5F7"
-                                            CornerRadius="4.5"
-                                            Padding="5,1"
+                                            CornerRadius="6"
+                                            Padding="6,1.5"
                                             HorizontalAlignment="Left"
                                             VerticalAlignment="Top"
                                             Opacity="0"
@@ -380,18 +347,40 @@
                                         <Border.RenderTransform>
                                             <TransformGroup>
                                                 <ScaleTransform x:Name="ProgressTipScale" ScaleX="0.9" ScaleY="0.9"/>
-                                                <TranslateTransform x:Name="ProgressTipShift" Y="-8.5"/>
+                                                <TranslateTransform x:Name="ProgressTipShift" Y="-11"/>
                                             </TransformGroup>
                                         </Border.RenderTransform>
                                         <TextBlock x:Name="ProgressTipText"
                                                    Foreground="#FF111111"
-                                                   FontSize="9.5"
+                                                   FontSize="11"
                                                    FontWeight="SemiBold"
-                                                   LineHeight="11"
+                                                   LineHeight="14"
                                                    LineStackingStrategy="BlockLineHeight"
                                                    FontFamily="{StaticResource UiFont}"
                                                    Typography.NumeralAlignment="Tabular"/>
                                     </Border>
+                                </Grid>
+
+                                <!-- 进度条正下方时间行：左右两端对齐，11pt 等宽数字（仅媒体有真实时长时显现） -->
+                                <Grid x:Name="MediaTimeRow" Margin="0" Visibility="Collapsed">
+                                    <TextBlock x:Name="MediaElapsedText"
+                                               FontSize="11"
+                                               LineHeight="16"
+                                               LineStackingStrategy="BlockLineHeight"
+                                               Foreground="#A6FFFFFF"
+                                               FontFamily="{StaticResource UiFont}"
+                                               VerticalAlignment="Center"
+                                               HorizontalAlignment="Left"
+                                               Typography.NumeralAlignment="Tabular"/>
+                                    <TextBlock x:Name="MediaRemainingText"
+                                               FontSize="11"
+                                               LineHeight="16"
+                                               LineStackingStrategy="BlockLineHeight"
+                                               Foreground="#A6FFFFFF"
+                                               FontFamily="{StaticResource UiFont}"
+                                               VerticalAlignment="Center"
+                                               HorizontalAlignment="Right"
+                                               Typography.NumeralAlignment="Tabular"/>
                                 </Grid>
 
                                 <!-- 迷你柱状图 + 横轴说明。天气用它画降水预报；
@@ -408,39 +397,28 @@
                                                TextTrimming="CharacterEllipsis"/>
                                 </StackPanel>
 
-                                <!-- 传输控件与真实播放时间（有进度条时时间居左右、按钮居中；无进度条时按钮靠左对齐） -->
-                                <Grid x:Name="MediaControlsRow" Margin="0,5,0,0" Visibility="Collapsed">
-                                    <TextBlock x:Name="MediaElapsedText"
-                                               FontSize="10.5"
-                                               Foreground="#99FFFFFF"
-                                               FontFamily="{StaticResource UiFont}"
-                                               VerticalAlignment="Center"
-                                               HorizontalAlignment="Left"
-                                               Visibility="Collapsed"
-                                               Typography.NumeralAlignment="Tabular"/>
-                                    <StackPanel x:Name="TransportPanel"
-                                                Orientation="Horizontal"
-                                                HorizontalAlignment="Center"
-                                                VerticalAlignment="Center">
-                                        <Border x:Name="PrevButton" Style="{StaticResource TransportButton}">
+                                <!-- 传输控件独立成行居中（无进度条时靠左对齐，保持原展开卡版式） -->
+                                <StackPanel x:Name="TransportPanel"
+                                            Orientation="Horizontal"
+                                            HorizontalAlignment="Center"
+                                            Margin="0,4,0,0"
+                                            Visibility="Collapsed">
+                                    <Border x:Name="PrevButton" Style="{StaticResource TransportButton}">
+                                        <Border Style="{StaticResource TransportCircle}">
                                             <TextBlock Text="&#xE892;" Style="{StaticResource TransportGlyph}"/>
                                         </Border>
-                                        <Border x:Name="PlayButton" Style="{StaticResource TransportButton}" Margin="10,0,0,0">
+                                    </Border>
+                                    <Border x:Name="PlayButton" Style="{StaticResource TransportButton}" Margin="8,0,0,0">
+                                        <Border Style="{StaticResource TransportCircle}">
                                             <TextBlock x:Name="PlayPauseGlyph" Style="{StaticResource TransportGlyph}"/>
                                         </Border>
-                                        <Border x:Name="NextButton" Style="{StaticResource TransportButton}" Margin="10,0,0,0">
+                                    </Border>
+                                    <Border x:Name="NextButton" Style="{StaticResource TransportButton}" Margin="8,0,0,0">
+                                        <Border Style="{StaticResource TransportCircle}">
                                             <TextBlock Text="&#xE893;" Style="{StaticResource TransportGlyph}"/>
                                         </Border>
-                                    </StackPanel>
-                                    <TextBlock x:Name="MediaRemainingText"
-                                               FontSize="10.5"
-                                               Foreground="#99FFFFFF"
-                                               FontFamily="{StaticResource UiFont}"
-                                               VerticalAlignment="Center"
-                                               HorizontalAlignment="Right"
-                                               Visibility="Collapsed"
-                                               Typography.NumeralAlignment="Tabular"/>
-                                </Grid>
+                                    </Border>
+                                </StackPanel>
                             </StackPanel>
                         </Grid>
                     </Grid>
