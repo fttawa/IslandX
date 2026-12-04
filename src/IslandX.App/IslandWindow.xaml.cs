@@ -1400,7 +1400,10 @@ public partial class IslandWindow : Window
             ExpandedTitle.LineStackingStrategy = media
                 ? LineStackingStrategy.BlockLineHeight
                 : LineStackingStrategy.MaxHeight;
-            ExpandedTitle.MaxHeight = media ? 42 : double.PositiveInfinity;
+            // 两行 = 2 × 21 = 42，但不能卡死在 42：125% 缩放下 42 DIP = 52.5px，
+            // UseLayoutRounding 下第二行会被判定超高而挤掉（实测 125% 下上限 43 仍只剩一行，44 才稳定两行）。
+            // 留 2 DIP 余量（仍远小于三行的 63），第三行照样会被截掉。
+            ExpandedTitle.MaxHeight = media ? 44 : double.PositiveInfinity;
 
             ExpandedSubtitle.Margin = new Thickness(0, media ? 4 : 3, 0, 0);
             ExpandedSubtitle.LineHeight = media ? 16 : double.NaN;
