@@ -630,6 +630,28 @@ static bool SelfTest()
     Check("起始时刻按时间戳而非格数",
         offset.StartsIn == TimeSpan.FromMinutes(23),
         $"StartsIn={offset.StartsIn}（按格数算会是 30 分钟）");
+    Check("从格子中间查看，仍高亮第三、四格",
+        Weather.HighlightRange(offset) == (2, 3),
+        $"高亮={Weather.HighlightRange(offset)}");
+
+    var ongoing = Weather.Read(Slots(t0, 0.2, 0.3, 0, 2.0), t0.AddMinutes(12));
+    Check("正在下雨只报剩余时长，高亮保留当前格",
+        ongoing.Duration == TimeSpan.FromMinutes(18) && Weather.HighlightRange(ongoing) == (0, 1),
+        $"Duration={ongoing.Duration} 高亮={Weather.HighlightRange(ongoing)}");
+    Check("下一场大雨不改变当前小雨的描述，图表仍保留整个窗口",
+        Weather.Describe(ongoing).Title == "正在下小雨" && ongoing.PeakMm == 2.0 && ongoing.Bars[^1] == 1,
+        $"标题={Weather.Describe(ongoing).Title} 峰值={ongoing.PeakMm}");
+
+    var future = Weather.Read(Slots(t0.AddMinutes(5), 0.3, 0), t0);
+    Check("第一格尚未开始时不报正在下雨",
+        !future.RainingNow && future.StartsIn == TimeSpan.FromMinutes(5)
+            && future.Duration == TimeSpan.FromMinutes(15) && Weather.HighlightRange(future) == (0, 0),
+        $"RainingNow={future.RainingNow} StartsIn={future.StartsIn}");
+
+    var almostOver = Weather.Read(Slots(t0, 0.2, 0), t0.AddMinutes(15).AddSeconds(-10));
+    Check("最后十秒不把剩余时长写成零分钟",
+        almostOver.Duration == TimeSpan.FromSeconds(10) && !Weather.Describe(almostOver).Detail.Contains("0 分钟"),
+        $"文案={Weather.Describe(almostOver).Detail}");
 
     // 已经过去的格子要丢掉。数据源可能从当天 00:00 起返回一整天 ——
     // 不过滤的话"第一格"是凌晨，正在下雨/还有多久全部错，且错得很隐蔽

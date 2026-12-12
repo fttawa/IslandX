@@ -43,7 +43,7 @@ public sealed record RainOutlook
     /// <summary>距开始下雨还有多久。<c>null</c> = 预报窗口内不会下（或已经在下）。</summary>
     public TimeSpan? StartsIn { get; init; }
 
-    /// <summary>这场雨预计持续多久。窗口尾部仍在下时是**下限**（见 <see cref="DurationIsFloor"/>）。</summary>
+    /// <summary>这场雨预计持续多久。已开始时为剩余时长，窗口尾部仍在下时是下限。</summary>
     public TimeSpan Duration { get; init; }
 
     /// <summary>
@@ -54,6 +54,9 @@ public sealed record RainOutlook
 
     /// <summary>窗口内的峰值降水量（mm / 15 分钟）。</summary>
     public double PeakMm { get; init; }
+
+    /// <summary>本次播报的连续降雨区间（含首尾两格）和该区间的峰值。</summary>
+    internal (int From, int To, double PeakMm)? RainSpell { get; init; }
 
     /// <summary>柱状图数据，已按 <see cref="ChartCeilingMm"/> 归一化到 0–1。</summary>
     public double[] Bars { get; init; } = [];
@@ -124,10 +127,6 @@ public static class Weather
 
         var covers = slotSpan * window.Length;
 
-        // 第一格就是"此刻所在的时段"。它是否算在下雨，决定了后面是
-        // "还有多久开始下"还是"还要下多久"，两句话的语气完全不同。
-        var rainingNow = IsWet(window[0]);
-
         var firstWet = -1;
         for (var i = 0; i < window.Length; i++)
         {
@@ -151,20 +150,25 @@ public static class Weather
         // 从第一格湿的往后数连续几格。中间断一格就当这场雨结束：
         // 15 分钟的间歇在体感上就是"停了"，把前后接成一场会报出虚高的时长
         var end = firstWet;
-        while (end + 1 < window.Length && IsWet(window[end + 1])) end++;
+        var spellPeak = window[firstWet].Millimeters;
+        while (end + 1 < window.Length && IsWet(window[end + 1]))
+        {
+            end++;
+            spellPeak = Math.Max(spellPeak, window[end].Millimeters);
+        }
 
-        // 起始时刻用**格子自己的时间戳**，不是 firstWet × 格长：
-        // 第一格的起点通常落在当前时刻之前（格子对齐到 :00/:15/:30/:45），
-        // 按格数乘间隔会系统性地把"还有多久"报晚最多一格。
-        var startsIn = rainingNow ? (TimeSpan?)null : window[firstWet].Time - now;
-        if (startsIn is { Ticks: < 0 }) startsIn = TimeSpan.Zero;
+        // 图表保留完整格子，倒计时只算从此刻或降雨开始到最后一格结束的时间。
+        var start = window[firstWet].Time;
+        var rainingNow = start <= now;
+        var until = window[end].Time + slotSpan;
 
         return new RainOutlook
         {
             RainingNow = rainingNow,
-            StartsIn = startsIn,
-            Duration = slotSpan * (end - firstWet + 1),
+            StartsIn = rainingNow ? null : start - now,
+            Duration = until - (rainingNow ? now : start),
             DurationIsFloor = end == window.Length - 1,
+            RainSpell = (firstWet, end, spellPeak),
             PeakMm = peak,
             Bars = bars,
             SlotSpan = slotSpan,
@@ -242,7 +246,7 @@ public static class Weather
     /// </summary>
     public static (string Title, string Detail) Describe(RainOutlook outlook)
     {
-        var level = outlook.PeakMm switch
+        var level = (outlook.RainSpell?.PeakMm ?? outlook.PeakMm) switch
         {
             >= 1.5 => "大雨",
             >= 0.6 => "中雨",
@@ -251,6 +255,9 @@ public static class Weather
 
         if (outlook.RainingNow)
         {
+            if (outlook.Duration < TimeSpan.FromMinutes(1))
+                return ($"正在下{level}", outlook.DurationIsFloor ? "预报到此，雨仍未停" : "预计不到 1 分钟后停雨");
+
             var tail = outlook.DurationIsFloor
                 ? $"至少还要 {Humanize(outlook.Duration)}"
                 : $"预计还有 {Humanize(outlook.Duration)}";
@@ -291,6 +298,9 @@ public static class Weather
 
         // 既不在下、也没有开始时刻 —— 窗口内压根没有雨，没什么可高亮
         if (!outlook.RainingNow && outlook.StartsIn is null) return (-1, -1);
+
+        // 格内查看时，开始倒计时和剩余时长都可能不足整格，不能据此反推柱子下标。
+        if (outlook.RainSpell is { } spell) return (spell.From, spell.To);
 
         var from = outlook.RainingNow
             ? 0
